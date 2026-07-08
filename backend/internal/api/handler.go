@@ -1,0 +1,85 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"bahn-delay-overlay/backend/internal/delay"
+	"bahn-delay-overlay/backend/internal/model"
+)
+
+type Handler struct {
+	delayService *delay.Service
+}
+
+func NewHandler(delayService *delay.Service) *Handler {
+	return &Handler{delayService: delayService}
+}
+
+func (h *Handler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("/health", h.handleHealth)
+	mux.HandleFunc("/api/v1/estimate", h.handleEstimate)
+}
+
+func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Handler) handleEstimate(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		writeNoContent(w)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+
+	var req model.EstimateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+
+	if err := validate(req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, h.delayService.Estimate(req))
+}
+
+func validate(req model.EstimateRequest) error {
+	if req.TrainNumber == "" {
+		return errors.New("trainNumber is required")
+	}
+	if req.Departure == "" {
+		return errors.New("departure is required")
+	}
+	if req.Destination == "" {
+		return errors.New("destination is required")
+	}
+	if len(req.Legs) == 0 {
+		return errors.New("at least one leg is required")
+	}
+
+	for _, leg := range req.Legs {
+		if leg.From == "" || leg.To == "" {
+			return errors.New("every leg must include from and to")
+		}
+	}
+
+	return nil
+}
+
+func writeNoContent(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
