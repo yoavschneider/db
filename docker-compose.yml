@@ -1,0 +1,31 @@
+services:
+  mongo:
+    image: mongo:8.0
+    container_name: db-risk-factor-mongo
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_DATABASE: db_risk_factor
+    ports:
+      - "${MONGO_PORT:-27018}:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' localhost:27017/test | grep 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mongo-seed:
+    build:
+      context: .
+      dockerfile: docker/mongo-seed/Dockerfile
+    environment:
+      MONGO_URI: mongodb://mongo:27017
+      MONGO_DATABASE: db_risk_factor
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: "no"
+
+volumes:
+  mongo_data:

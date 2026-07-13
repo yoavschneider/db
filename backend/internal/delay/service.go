@@ -2,13 +2,15 @@ package delay
 
 import (
 	"math/rand"
+	"sync"
 	"time"
 
 	"bahn-delay-overlay/backend/internal/model"
 )
 
 type Service struct {
-	rng *rand.Rand
+	rng   *rand.Rand
+	rngMu sync.Mutex
 }
 
 func NewService() *Service {
@@ -40,14 +42,21 @@ func (s *Service) Estimate(req model.EstimateRequest) model.EstimateResponse {
 }
 
 func (s *Service) sampleDelay() int {
+	s.rngMu.Lock()
+	defer s.rngMu.Unlock()
+
 	roll := s.rng.Intn(100)
 
 	switch {
-	case roll < 55:
+	case roll < 45:
 		return s.rng.Intn(6)
-	case roll < 90:
-		return 6 + s.rng.Intn(7)
+	case roll < 75:
+		return 6 + s.rng.Intn(15)
+	case roll < 92:
+		return 21 + s.rng.Intn(39)
+	case roll < 98:
+		return 60 + s.rng.Intn(60)
 	default:
-		return 13 + s.rng.Intn(18)
+		return 120 + s.rng.Intn(61)
 	}
 }

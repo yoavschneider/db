@@ -127,6 +127,27 @@ $env:PYTHONPATH = "src"
 python -m db_delay_predictor.train --input data/sample/train_stop_events_sample.csv --target delay_15 --model-out models/delay_15_model.json
 ```
 
+## Run MongoDB Locally
+
+Start MongoDB and load the checked-in sample data plus the saved model artifacts:
+
+```bash
+docker compose up --build
+```
+
+MongoDB is available at `mongodb://localhost:27018` by default (set `MONGO_PORT` to choose a different host port). The data is saved in the Docker volume `mongo_data`, under database `db_risk_factor`, in these collections:
+
+- `train_stop_events` — historical sample records
+- `future_timetable` — future schedule rows ready for prediction
+- `models` — saved model JSON, one document per target
+- `model_metrics` — validation metrics, one document per target
+
+The `mongo-seed` service exits after loading the data. Re-running the command refreshes all four collections from the repository files. To open a Mongo shell:
+
+```bash
+docker compose exec mongo mongosh db_risk_factor
+```
+
 ## Baseline Model
 
 The current Python model is an empirical risk baseline. It learns historical averages by:

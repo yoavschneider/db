@@ -1,0 +1,98 @@
+"""Load the repository's sample data and saved models into MongoDB.
+
+This script is run by the ``mongo-seed`` Docker Compose service. It is
+idempotent: each run replaces the collections with the checked-in artifacts.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+
+from pymongo import ASCENDING, MongoClient
+
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+DATABASE_NAME = os.getenv("MONGO_DATABASE", "db_risk_factor")
+MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
+
+
+def csv_documents(path: Path) -> list[dict[str, object]]:
+    with path.open(newline="", encoding="utf-8") as source:
+        return [dict(row) for row in csv.DictReader(source)]
+
+
+def json_document(path: Path) -> dict[str, object]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def replace_collection(database, name: str, documents: list[dict[str, object]]) -> None:
+    database[name].delete_many({})
+    if documents:
+        database[name].insert_many(documents)
+
+
+def main() -> None:
+    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=10_000)
+    client.admin.command("ping")
+    database = client[DATABASE_NAME]
+
+    historical_events = csv_documents(ROOT_DIR / "data/sample/train_stop_events_sample.csv")
+    future_timetable = csv_documents(ROOT_DIR / "data/sample/future_timetable_sample.csv")
+    replace_collection(database, "train_stop_events", historical_events)
+    replace_collection(database, "future_timetable", future_timetable)
+
+    models = []
+    metrics = []
+    for model_path in sorted((ROOT_DIR / "models").glob("*_model.json")):
+        payload = json_document(model_path)
+        # Store the model payload as JSON to preserve arbitrary learned lookup keys.
+        models.append(
+            {
+                "target": payload["target"],
+                "model_type": payload["model_type"],
+                "kind": payload["kind"],
+                "row_count": payload["row_count"],
+                "source_file": model_path.name,
+                "model_json": json.dumps(payload),
+                "imported_at": datetime.now(UTC),
+            }
+        )
+    for metrics_path in sorted((ROOT_DIR / "models").glob("*_metrics.json")):
+        payload = json_document(metrics_path)
+        metrics.append(
+            {
+                "target": payload["target"],
+                "source_file": metrics_path.name,
+                "metrics": payload,
+                "imported_at": datetime.now(UTC),
+            }
+        )
+    replace_collection(database, "models", models)
+    replace_collection(database, "model_metrics", metrics)
+
+    database.train_stop_events.create_index(
+        [("service_date", ASCENDING), ("train_id", ASCENDING), ("station_id", ASCENDING), ("stop_sequence", ASCENDING)],
+        unique=True,
+        name="service_train_station_stop",
+    )
+    database.future_timetable.create_index(
+        [("service_date", ASCENDING), ("train_id", ASCENDING), ("station_id", ASCENDING), ("stop_sequence", ASCENDING)],
+        unique=True,
+        name="future_service_train_station_stop",
+    )
+    database.models.create_index("target", unique=True)
+    database.model_metrics.create_index("target", unique=True)
+
+    print(
+        "Loaded "
+        f"{len(historical_events)} train-stop events, {len(future_timetable)} future timetable rows, "
+        f"{len(models)} models, and {len(metrics)} metric documents into '{DATABASE_NAME}'."
+    )
+
+
+if __name__ == "__main__":
+    main()

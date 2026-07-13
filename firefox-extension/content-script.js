@@ -1,10 +1,11 @@
 (function () {
-  const API_URL = "http://localhost:8080/api/v1/estimate";
   const CARD_SELECTOR = "section, article, li, div";
+  const MAX_CARD_TEXT_LENGTH = 8000;
   const MAX_CARDS = 8;
   const SCAN_INTERVAL_MS = 2500;
 
   let scanTimer = null;
+  const estimatesByTrain = new Map();
 
   function boot() {
     scan();
@@ -25,6 +26,12 @@
 
       card.dataset.delayOverlayProcessed = "true";
 
+      const existingEstimate = estimatesByTrain.get(journey.trainNumber);
+      if (existingEstimate) {
+        applyEstimateToTrain(journey.trainNumber, existingEstimate);
+        continue;
+      }
+
       try {
         const estimate = await fetchEstimate(journey);
         renderEstimate(card, journey, estimate);
@@ -32,28 +39,32 @@
         renderError(card, error);
       }
     }
+
+    for (const [trainNumber, estimate] of estimatesByTrain) {
+      applyEstimateToTrain(trainNumber, estimate);
+    }
   }
 
   function findJourneyCards() {
     const nodes = Array.from(document.querySelectorAll(CARD_SELECTOR));
-    return nodes
-      .filter((node) => {
-        if (!(node instanceof HTMLElement)) {
-          return false;
-        }
+    const matchingCards = nodes.filter(isJourneyCard);
 
-        if (node.dataset.delayOverlayRoot === "true") {
-          return false;
-        }
-
-        const text = normalize(node.innerText);
-        if (!text || text.length > 500) {
-          return false;
-        }
-
-        return /\bICE\b|\bIC\b|\bEC\b|\bRE\b|\bRB\b|\bS\b/.test(text) && /\d{1,2}:\d{2}/.test(text);
-      })
+    return matchingCards
+      .filter((node) => !matchingCards.some((ancestor) => ancestor !== node && ancestor.contains(node)))
       .slice(0, MAX_CARDS);
+  }
+
+  function isJourneyCard(node) {
+    if (!(node instanceof HTMLElement)) {
+      return false;
+    }
+
+    const text = normalize(node.innerText);
+    if (!text || text.length > MAX_CARD_TEXT_LENGTH) {
+      return false;
+    }
+
+    return trainNumbersIn(text).length === 1 && /\d{1,2}:\d{2}/.test(text);
   }
 
   function parseJourney(card) {
@@ -63,10 +74,10 @@
       return null;
     }
 
-    const trainMatch = text.match(/\b(ICE|IC|EC|RE|RB|S)\s?\d{1,5}\b/);
+    const trainNumbers = trainNumbersIn(text);
     const timeMatches = [...text.matchAll(/\b(\d{1,2}:\d{2})\b/g)].map((match) => match[1]);
 
-    if (!trainMatch || timeMatches.length < 2) {
+    if (trainNumbers.length === 0 || timeMatches.length < 2) {
       return null;
     }
 
@@ -77,101 +88,235 @@
 
     const departure = stationCandidates[0] || "Unknown departure";
     const destination = stationCandidates[1] || "Unknown destination";
-
     return {
-      trainNumber: trainMatch[0],
+      trainNumber: trainNumbers[0],
       departure,
       destination,
-      legs: [
-        {
-          from: departure,
-          to: destination
-        }
-      ]
+      legs: [{ from: departure, to: destination }]
     };
   }
 
   async function fetchEstimate(journey) {
-    const response = await fetch(API_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(journey)
+    const result = await browser.runtime.sendMessage({
+      type: "estimate-delay",
+      journey
     });
 
-    if (!response.ok) {
-      throw new Error("Backend returned " + response.status);
+    if (!result || !result.ok) {
+      throw new Error((result && result.error) || "Local backend request failed");
     }
 
-    return response.json();
+    return result.estimate;
   }
 
   function renderEstimate(card, journey, estimate) {
-    const overlay = buildOverlay();
     const total = estimate.totalEstimatedDelayMinutes || 0;
-    const legMarkup = (estimate.legs || [])
+    const copy = getCopy();
+    const reimbursementEligible = total >= 60;
+    const legs = (estimate.legs || [])
       .map((leg) => {
-        return `<li>${escapeHTML(leg.from)} -> ${escapeHTML(leg.to)}: +${leg.estimatedDelayMinutes} min</li>`;
+        return `${leg.from} → +${leg.estimatedDelayMinutes} ${copy.minute}`;
       })
-      .join("");
+      .join("\n");
+    const hint = [
+      copy.estimatedDelay,
+      `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}`,
+      legs,
+      reimbursementEligible ? copy.reimbursementHint : null,
+      copy.disclaimer
+    ].filter(Boolean).join("\n");
 
-    overlay.innerHTML = [
-      `<div class="bahn-delay-overlay__title">Estimated delay</div>`,
-      `<div class="bahn-delay-overlay__summary">${escapeHTML(journey.trainNumber)}: +${total} min total</div>`,
-      `<ul class="bahn-delay-overlay__legs">${legMarkup}</ul>`,
-      `<div class="bahn-delay-overlay__disclaimer">Experimental estimate from local mock backend.</div>`
-    ].join("");
-
-    attachOverlay(card, overlay);
+    const legDelays = (estimate.legs || []).map((leg) => leg.estimatedDelayMinutes || 0);
+    const renderedEstimate = { hint, legDelays, copy, reimbursementEligible };
+    estimatesByTrain.set(journey.trainNumber, renderedEstimate);
+    applyEstimateToTrain(journey.trainNumber, renderedEstimate);
   }
 
   function renderError(card, error) {
-    const overlay = buildOverlay();
-    overlay.innerHTML = [
-      `<div class="bahn-delay-overlay__title">Estimated delay unavailable</div>`,
-      `<div class="bahn-delay-overlay__summary">${escapeHTML(error.message)}</div>`,
-      `<div class="bahn-delay-overlay__disclaimer">Start the local backend on port 8080.</div>`
-    ].join("");
-
-    attachOverlay(card, overlay);
+    const copy = getCopy();
+    attachHints(card, `${copy.unavailable}\n${error.message}`, null, copy, false);
   }
 
-  function buildOverlay() {
-    const overlay = document.createElement("aside");
-    overlay.className = "bahn-delay-overlay";
-    overlay.dataset.delayOverlayRoot = "true";
-    return overlay;
+  function attachHints(card, hint, legDelays, copy, reimbursementEligible, showOriginalTime = false) {
+    const timeTargets = findTimeTargets(card);
+
+    for (const [index, timeTarget] of timeTargets.entries()) {
+      const delayMinutes = delayForTimeTarget(index, timeTargets.length, legDelays);
+      if (typeof delayMinutes === "number") {
+        const status = delayMinutes === 0 ? "on-time" : "delayed";
+        const plannedTime = normalize(timeTarget.textContent);
+        timeTarget.dataset.delayOverlayAnnotated = "true";
+
+        if (showOriginalTime) {
+          renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint);
+        } else {
+          timeTarget.textContent = formatEstimatedTime(plannedTime, delayMinutes);
+          timeTarget.classList.add(
+            "bahn-delay-overlay__estimated-time",
+            `bahn-delay-overlay__estimated-time--${status}`,
+            "bahn-delay-overlay__estimated-time--hint"
+          );
+          timeTarget.dataset.delayHint = hint;
+          timeTarget.setAttribute("aria-label", hint);
+        }
+        continue;
+      }
+
+      const hintTarget = document.createElement("span");
+      hintTarget.className = "bahn-delay-overlay__time-hint bahn-delay-overlay__time-hint--delayed";
+      hintTarget.textContent = ` (${copy.unavailableMarker})`;
+      hintTarget.dataset.delayHint = hint;
+      hintTarget.setAttribute("aria-label", hint);
+      timeTarget.append(hintTarget);
+    }
+
+    if (reimbursementEligible && timeTargets.length > 0) {
+      attachReimbursementHint(timeTargets[timeTargets.length - 1], copy, hint);
+    }
   }
 
-  function attachOverlay(card, overlay) {
-    if (!(card instanceof HTMLElement)) {
-      return;
+  function renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint) {
+    const original = document.createElement("span");
+    original.className = "bahn-delay-overlay__original-time";
+    original.textContent = plannedTime;
+
+    const estimated = document.createElement("span");
+    estimated.className = [
+      "bahn-delay-overlay__estimated-time",
+      `bahn-delay-overlay__estimated-time--${status}`,
+      "bahn-delay-overlay__estimated-time--hint"
+    ].join(" ");
+    estimated.textContent = formatEstimatedTime(plannedTime, delayMinutes);
+    estimated.dataset.delayHint = hint;
+    estimated.setAttribute("aria-label", hint);
+
+    timeTarget.replaceChildren(original, document.createTextNode(" "), estimated);
+  }
+
+  function applyEstimateToTrain(trainNumber, estimate) {
+    const trainScopes = Array.from(document.querySelectorAll(CARD_SELECTOR))
+      .filter((node) => {
+        if (!(node instanceof HTMLElement)) {
+          return false;
+        }
+
+        const trainNumbers = trainNumbersIn(normalize(node.innerText));
+        return trainNumbers.length === 1 && trainNumbers[0] === trainNumber;
+      });
+
+    for (const scope of trainScopes) {
+      attachHints(
+        scope,
+        estimate.hint,
+        estimate.legDelays,
+        estimate.copy,
+        estimate.reimbursementEligible,
+        isDetailScope(scope)
+      );
+    }
+  }
+
+  function isDetailScope(scope) {
+    return /\bReiseplan\b|\b\d+\s+Haltestellen\b|\bGl\.\s*\d+\b/.test(normalize(scope.innerText));
+  }
+
+  function delayForTimeTarget(index, timeCount, legDelays) {
+    if (!Array.isArray(legDelays) || legDelays.length === 0) {
+      return null;
     }
 
-    if (getComputedStyle(card).position === "static") {
-      card.style.position = "relative";
+    const legIndex = Math.min(
+      Math.floor((index * legDelays.length) / Math.max(timeCount, 1)),
+      legDelays.length - 1
+    );
+    return legDelays[legIndex];
+  }
+
+  function attachReimbursementHint(timeTarget, copy, hint) {
+    const reimbursement = document.createElement("span");
+    reimbursement.className = "bahn-delay-overlay__reimbursement-hint";
+    reimbursement.textContent = ` · ${copy.reimbursementMarker}`;
+    reimbursement.dataset.delayHint = hint;
+    reimbursement.setAttribute("aria-label", hint);
+    timeTarget.append(reimbursement);
+  }
+
+  function findTimeTargets(card) {
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    const targets = [];
+    let node;
+
+    while ((node = walker.nextNode())) {
+      if (node.parentElement && node.parentElement.closest("[data-delay-overlay-annotated='true']")) {
+        continue;
+      }
+
+      if (!/^\s*(?:[01]?\d|2[0-3]):[0-5]\d\s*$/.test(node.textContent || "")) {
+        continue;
+      }
+
+      const parent = node.parentElement;
+      if (parent && normalize(parent.innerText) === normalize(node.textContent)) {
+        targets.push(parent);
+        continue;
+      }
+
+      const hintTarget = document.createElement("span");
+      hintTarget.textContent = node.textContent;
+      node.replaceWith(hintTarget);
+      targets.push(hintTarget);
     }
 
-    const existing = card.querySelector(".bahn-delay-overlay");
-    if (existing) {
-      existing.remove();
+    return targets;
+  }
+
+  function formatEstimatedTime(value, delayMinutes) {
+    const match = value.match(/^(\d{1,2}):(\d{2})$/);
+    if (!match) {
+      return value;
     }
 
-    card.appendChild(overlay);
+    const minutes = (Number(match[1]) * 60 + Number(match[2]) + delayMinutes) % (24 * 60);
+    const hours = Math.floor(minutes / 60);
+    const remainder = minutes % 60;
+    return `${String(hours).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
+  }
+
+  function getCopy() {
+    const language = (document.documentElement.lang || navigator.language || "en").toLowerCase();
+    if (language.startsWith("de")) {
+      return {
+        estimatedDelay: "Geschätzte Verspätung",
+        minute: "Min.",
+        total: "insgesamt",
+        disclaimer: "Experimentelle Schätzung aus dem lokalen Mock-Backend.",
+        unavailable: "Verspätungsschätzung nicht verfügbar",
+        unavailableMarker: "nicht verfügbar",
+        reimbursementMarker: "25 % Erstattung",
+        reimbursementHint: "Voraussichtlich mindestens 60 Min. Verspätung am Ziel. Bei Einzelfahrkarten können 25 % des Fahrpreises erstattet werden."
+      };
+    }
+
+    return {
+      estimatedDelay: "Estimated delay",
+      minute: "min",
+      total: "total",
+      disclaimer: "Experimental estimate from the local mock backend.",
+      unavailable: "Estimated delay unavailable",
+      unavailableMarker: "unavailable",
+      reimbursementMarker: "25% refund",
+      reimbursementHint: "Expected arrival delay of at least 60 minutes. Single tickets may qualify for a 25% fare refund."
+    };
   }
 
   function normalize(value) {
     return (value || "").replace(/\s+/g, " ").trim();
   }
 
-  function escapeHTML(value) {
-    return String(value)
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#39;");
+  function trainNumbersIn(text) {
+    return [...new Set(
+      [...text.matchAll(/\b(ICE|IC|EC|RE|RB|S)\s?\d{1,5}\b/g)].map((match) => match[0])
+    )];
   }
 
   boot();
