@@ -1,361 +1,179 @@
-# Bahn Delay Overlay
+# DB Risk Factor
 
-Browser extension project for `bahn.de` that updates displayed train search times to account for estimated delays.
+DB Risk Factor is a starter kit for predicting Deutsche Bahn delay and cancellation risk from historical timetable and actual-arrival data.
 
-Initial target:
+The repository still contains the first Firefox overlay scaffold, but the core direction is now a risk model:
 
-- Firefox plugin
-- Go backend running in Docker
-- Simple landing page with extension downloads
-
-Planned later:
-
-- Chrome plugin
-- Safari plugin
-- Weather-aware delay logic
-- Real Deutsche Bahn data integration
-
-## Goal
-
-When a user searches for trains on `bahn.de`, the extension reads the rendered journey results, calls a local/backend API, and overlays adjusted times based on estimated delays per leg.
-
-The first implementation is intentionally simple:
-
-- no real Deutsche Bahn delay feed yet
-- no weather integration yet
-- backend returns synthetic delay estimates using random noise
-
-This keeps the end-to-end architecture stable while the data model, browser integration, and UX are built out.
-
-## Planned Architecture
-
-### 1. Backend
-
-Lightweight Go service packaged in Docker.
-
-Responsibilities:
-
-- expose an API for delay estimation
-- accept train journey data extracted from `bahn.de`
-- return an estimated delay per leg
-- later integrate data from [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data)
-- later incorporate weather signals
-
-For now, the backend should only accept:
-
-- train number
-- departure
-- destination
-- stops / legs
-
-And return:
-
-- estimated delay for each leg
-- optionally a total estimated delay for the journey
-
-Example request shape:
-
-```json
-{
-  "trainNumber": "ICE 709",
-  "departure": "Berlin Hbf",
-  "destination": "München Hbf",
-  "legs": [
-    {
-      "from": "Berlin Hbf",
-      "to": "Leipzig Hbf"
-    },
-    {
-      "from": "Leipzig Hbf",
-      "to": "München Hbf"
-    }
-  ]
-}
+```text
+train + station + planned time + prediction horizon -> delay/cancellation risk
 ```
 
-Example response shape:
+## What Is Included
 
-```json
-{
-  "trainNumber": "ICE 709",
-  "totalEstimatedDelayMinutes": 11,
-  "legs": [
-    {
-      "from": "Berlin Hbf",
-      "to": "Leipzig Hbf",
-      "estimatedDelayMinutes": 4
-    },
-    {
-      "from": "Leipzig Hbf",
-      "to": "München Hbf",
-      "estimatedDelayMinutes": 7
-    }
-  ]
-}
-```
+- Hebrew methodology for building a DB delay/cancellation model
+- Data contract for `train_stop_events`
+- Feature catalog for schedule, history, weather, construction, network, and live signals
+- SQL schema for the base events table
+- Sample historical timetable/actuals data
+- Sample future timetable data
+- Station coordinate catalog for the visual app
+- Browser-side weather integration with Open-Meteo forecast data
+- Python baseline model that trains and predicts without heavy ML dependencies
+- Static visual route search page for origin/destination risk checks
+- Existing Go backend and Firefox extension scaffold
 
-The mock implementation should generate realistic-looking random noise rather than fixed values, for example:
-
-- short delays: `0-5` minutes
-- moderate delays: `6-12` minutes
-- occasional larger delays
-
-## 2. Firefox Plugin
-
-The Firefox extension is the first browser target.
-
-Responsibilities:
-
-- run on `bahn.de`
-- detect train search result cards / rows
-- extract visible journey details
-- send those details to the backend
-- update or annotate displayed departure/arrival times with estimated delays
-- clearly label adjusted values as estimates
-
-Expected approach:
-
-- content script reads DOM from `bahn.de`
-- background script manages API calls if needed
-- minimal UI, focused on overlaying search results
-
-The Firefox plugin should be built first, with Chrome and Safari kept in mind so shared logic can later be moved into a common core.
-
-## 3. Landing Page
-
-A simple landing page should explain:
-
-- what the plugin does
-- that estimates are experimental
-- which browsers are supported
-- how to install the Firefox plugin
-- that Chrome and Safari are planned
-
-It should also provide download/install actions for:
-
-- Firefox
-- Chrome (placeholder for now)
-- Safari (placeholder for now)
-
-The landing page can also act as the local development entry point for testing.
-
-## Repo Structure
-
-Suggested structure:
+## Project Structure
 
 ```text
 /
-├── README.md
-├── run-local.sh
-├── backend/
-│   ├── Dockerfile
-│   ├── go.mod
-│   ├── go.sum
-│   ├── cmd/
-│   │   └── server/
-│   │       └── main.go
-│   └── internal/
-│       ├── api/
-│       ├── model/
-│       └── delay/
-├── firefox-extension/
-│   ├── manifest.json
-│   ├── background.js
-│   ├── content-script.js
-│   ├── styles.css
-│   └── icons/
-├── landing-page/
-│   ├── index.html
-│   ├── styles.css
-│   └── app.js
-└── docs/
-    └── api.md
+├── backend/                 # Existing Go API scaffold
+├── data/
+│   ├── app/                 # Station coordinates for the visual app
+│   └── sample/              # Small CSV samples for training and prediction
+├── docs/
+│   ├── api.md
+│   ├── data_contract.md
+│   ├── feature_catalog.csv
+│   └── methodology_he.md
+├── firefox-extension/       # Existing Firefox overlay scaffold
+├── landing-page/            # Visual overview page
+├── schema/
+│   └── train_stop_events.sql
+├── src/
+│   └── db_delay_predictor/  # Python starter kit
+├── requirements.txt
+└── run-local.sh
 ```
 
-Notes:
+## Data Model
 
-- `backend/` is isolated and Dockerized
-- `firefox-extension/` contains the Firefox-first implementation
-- `landing-page/` is static for now
-- Chrome and Safari variants can be added later as sibling directories or as build targets from a shared extension codebase
+The central dataset is one row per train stop event:
 
-## Local Development
+```text
+service_date + train_id + station_id + stop_sequence
+```
 
-`run-local.sh` should:
+Required fields are documented in [docs/data_contract.md](docs/data_contract.md).
 
-1. start the Go backend locally, preferably through Docker
-2. serve the landing page locally
-3. print clear instructions for loading the Firefox extension
+The most important targets are:
 
-Expected developer experience:
+- `delay_15`: arrival delay of 15 minutes or more
+- `delay_30`: arrival delay of 30 minutes or more
+- `cancelled`: cancelled stop or trip
+- `arrival_delay_min`: delay in minutes
+
+## Visual Route Search
+
+The landing page now behaves like a small DB-style risk checker:
+
+- search an origin station and destination station in Germany
+- load historical stop events from `data/sample/train_stop_events_sample.csv`
+- use station coordinates from `data/app/stations.json`
+- fetch live forecast data from Open-Meteo in the browser
+- combine local historical delay/cancellation rates with weather risk
+
+Open:
+
+```text
+http://localhost:3000/landing-page/
+```
+
+The first version supports the stations in `data/app/stations.json` and can geocode additional German city/station names through Open-Meteo. For production, replace the sample CSV with real DB historical stop events in the same `train_stop_events` shape.
+
+Weather sources:
+
+- Open-Meteo Forecast API: `https://open-meteo.com/en/docs`
+- Open-Meteo Geocoding API: `https://open-meteo.com/en/docs/geocoding-api`
+
+## Run The Baseline
+
+Use the bundled or local Python environment. Install the only required package:
 
 ```bash
-./run-local.sh
+pip install -r requirements.txt
 ```
 
-The script should then output something like:
-
-- backend URL, for example `http://localhost:8080`
-- landing page URL, for example `http://localhost:3000`
-- Firefox install steps:
-  - open `about:debugging#/runtime/this-firefox`
-  - click `Load Temporary Add-on`
-  - select `firefox-extension/manifest.json`
-
-The script should optimize for fast local iteration, not production deployment.
-
-## Developer Instructions
-
-### Prerequisites
-
-- Go `1.23.x`
-- Docker
-- Firefox for extension testing
-- `zip` available in the shell
-
-### Start Everything
-
-Run:
+Train a delay risk model:
 
 ```bash
-./run-local.sh
+PYTHONPATH=src python -m db_delay_predictor.train \
+  --input data/sample/train_stop_events_sample.csv \
+  --target delay_15 \
+  --model-out models/delay_15_model.json \
+  --metrics-out models/delay_15_metrics.json
 ```
 
-This will:
-
-- package the Firefox extension into `dist/bahn-delay-overlay-firefox.zip`
-- build and start the backend container on `http://localhost:8080`
-- build and start the landing page container on `http://localhost:3000/landing-page/`
-
-### Verify Locally
-
-Health check:
+Predict future risk:
 
 ```bash
-curl -fsS http://localhost:8080/health
+PYTHONPATH=src python -m db_delay_predictor.predict \
+  --input data/sample/future_timetable_sample.csv \
+  --model models/delay_15_model.json \
+  --output predictions.csv
 ```
 
-Mock estimate request:
+Evaluate a saved model:
 
 ```bash
-curl -fsS -X POST http://localhost:8080/api/v1/estimate \
-  -H 'Content-Type: application/json' \
-  --data '{
-    "trainNumber": "ICE 709",
-    "departure": "Berlin Hbf",
-    "destination": "Muenchen Hbf",
-    "legs": [
-      { "from": "Berlin Hbf", "to": "Leipzig Hbf" },
-      { "from": "Leipzig Hbf", "to": "Muenchen Hbf" }
-    ]
-  }'
+PYTHONPATH=src python -m db_delay_predictor.evaluate \
+  --input data/sample/train_stop_events_sample.csv \
+  --model models/delay_15_model.json
 ```
 
-Landing page:
+On Windows PowerShell, use:
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m db_delay_predictor.train --input data/sample/train_stop_events_sample.csv --target delay_15 --model-out models/delay_15_model.json
+```
+
+## Baseline Model
+
+The current Python model is an empirical risk baseline. It learns historical averages by:
+
+- train number + station + time bucket
+- route + station + weekday
+- route + station
+- train number
+- route
+- station
+- train type
+
+At prediction time it combines matching historical groups with global smoothing and returns:
+
+- predicted risk or delay
+- `risk_percent` for classification targets
+- short risk explanation strings
+
+This is intentionally transparent. It is the benchmark that a future LightGBM/XGBoost model should beat.
+
+## Recommended Build Path
+
+1. Normalize your DB historical data into `train_stop_events`.
+2. Train `delay_15`, `delay_30`, and `cancelled` baselines.
+3. Validate with a time split, never a random split.
+4. Add weather forecast features along the route.
+5. Add construction and planned disruption features.
+6. Add network congestion and same-day corridor delay features.
+7. Replace or complement the baseline with LightGBM/XGBoost.
+8. Wire the model output into the Go API and Firefox overlay.
+
+## Existing Overlay Scaffold
+
+The existing Go backend currently returns synthetic delay estimates. The long-term plan is:
+
+```text
+Firefox content script -> Go API -> trained risk model -> DB risk overlay
+```
+
+For local visual testing of the page:
 
 ```bash
-curl -fsS http://localhost:3000/landing-page/
+python -m http.server 3000
 ```
 
-### Load the Firefox Extension
+Then open:
 
-1. Open `about:debugging#/runtime/this-firefox`
-2. Click `Load Temporary Add-on`
-3. Select `firefox-extension/manifest.json`
-
-The extension then attempts to detect train result blocks on `bahn.de` and call the local backend for delay estimates.
-
-### Useful Commands
-
-View container logs:
-
-```bash
-docker logs bahn-delay-overlay-backend
-docker logs bahn-delay-overlay-landing
+```text
+http://localhost:3000/landing-page/
 ```
-
-Stop local containers:
-
-```bash
-docker rm -f bahn-delay-overlay-backend
-docker rm -f bahn-delay-overlay-landing
-```
-
-Rebuild just the Go backend:
-
-```bash
-cd backend
-go build ./...
-```
-
-## Data Roadmap
-
-### Current Phase
-
-Mock-only backend:
-
-- accept journey structure from the extension
-- synthesize delay estimates with random noise
-- return deterministic JSON format
-
-### Next Phase
-
-Integrate [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data) as the first real data source.
-
-Likely use cases:
-
-- train metadata enrichment
-- route / stop context
-- historical or structured operational signals
-
-### Later Phase
-
-Weather-aware scoring:
-
-- leave the exact provider open for now
-- use weather as an additional signal, not the only source of truth
-
-## MVP Scope
-
-Build now:
-
-- Go backend
-- Firefox plugin
-- landing page
-
-Do not build yet:
-
-- Chrome plugin
-- Safari plugin
-- real DB data ingestion
-- weather pipeline
-- production auth / user accounts
-
-## Implementation Notes
-
-- Keep the backend API small and versionable from day one.
-- Keep delay estimation logic separate from HTTP handlers.
-- Treat `bahn.de` DOM parsing as fragile and isolate selectors in one place.
-- Make estimated delays visibly distinct from official DB times.
-- Prefer a structure that can later share logic across Firefox, Chrome, and Safari.
-
-## Suggested MVP Milestones
-
-1. Create Go API with mock delay responses.
-2. Dockerize the backend.
-3. Build Firefox content script that reads `bahn.de` search results.
-4. Connect the plugin to the backend and render estimated delays in-page.
-5. Add a simple landing page with install/download actions.
-6. Add `run-local.sh` for one-command local startup.
-
-## Status
-
-This repository is currently at the project-definition stage.
-
-The first concrete build target is:
-
-- mock Go backend
-- Firefox extension integration with `bahn.de`
-- static landing page
-
-Once that is stable, real Deutsche Bahn data and weather signals can be introduced without changing the core product shape.

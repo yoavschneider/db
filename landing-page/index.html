@@ -3,96 +3,130 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Bahn Delay Overlay</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
-    />
+    <title>DB Risk Factor</title>
     <link rel="stylesheet" href="/landing-page/styles.css" />
   </head>
   <body>
-    <main class="page-shell">
-      <section class="hero">
-        <p class="eyebrow">Experimental browser overlay for bahn.de</p>
-        <h1>Estimate Deutsche Bahn delays directly in search results.</h1>
-        <p class="lede">
-          The extension reads visible journeys on <code>bahn.de</code>, sends basic route details to a local Go
-          backend, and overlays estimated delay minutes for each leg.
-        </p>
-        <div class="cta-row">
-          <a class="button button-primary" href="/dist/bahn-delay-overlay-firefox.zip" download>Download Firefox build</a>
-          <a class="button button-secondary" href="#install">Install locally</a>
+    <main class="app-shell">
+      <header class="topbar" aria-label="Application header">
+        <div class="brand-mark">DB</div>
+        <div>
+          <p class="eyebrow">Delay and cancellation forecast</p>
+          <h1>DB Risk Factor</h1>
         </div>
+      </header>
+
+      <section class="search-board" aria-label="Route search">
+        <form class="route-form" id="route-form">
+          <div class="field">
+            <label for="origin-input">From</label>
+            <input id="origin-input" name="origin" list="station-options" autocomplete="off" value="Berlin Hbf" />
+          </div>
+          <button class="swap-button" id="swap-button" type="button" aria-label="Swap origin and destination">⇄</button>
+          <div class="field">
+            <label for="destination-input">To</label>
+            <input
+              id="destination-input"
+              name="destination"
+              list="station-options"
+              autocomplete="off"
+              value="Muenchen Hbf"
+            />
+          </div>
+          <div class="field field-small">
+            <label for="departure-input">Travel time</label>
+            <input id="departure-input" name="departure" type="datetime-local" />
+          </div>
+          <button class="search-button" type="submit">Check risk</button>
+        </form>
+        <datalist id="station-options"></datalist>
       </section>
 
-      <section class="panel panel-grid">
-        <article>
-          <h2>Current build</h2>
-          <ul>
-            <li>Firefox extension</li>
-            <li>Go backend in Docker</li>
-            <li>Mock delay estimation with random noise</li>
-          </ul>
+      <section class="dashboard">
+        <article class="risk-card" aria-label="Risk summary">
+          <div class="risk-card__head">
+            <span id="selected-route">Berlin Hbf -> Muenchen Hbf</span>
+            <strong id="data-badge">Local historical file + live weather</strong>
+          </div>
+          <div class="risk-gauge" id="risk-gauge">
+            <span class="risk-gauge__value" id="delay-risk">--%</span>
+            <span class="risk-gauge__label">15+ min delay risk</span>
+          </div>
+          <div class="risk-metrics">
+            <div>
+              <span>Expected delay</span>
+              <strong id="expected-delay">-- min</strong>
+            </div>
+            <div>
+              <span>Cancel risk</span>
+              <strong id="cancel-risk">--%</strong>
+            </div>
+            <div>
+              <span>Weather risk</span>
+              <strong id="weather-risk">--%</strong>
+            </div>
+          </div>
         </article>
-        <article>
-          <h2>Planned next</h2>
-          <ul>
-            <li>Data from <code>piebro/deutsche-bahn-data</code></li>
-            <li>Weather-aware scoring</li>
-            <li>Chrome and Safari variants</li>
-          </ul>
+
+        <article class="weather-card" aria-label="Weather forecast">
+          <div class="module-head">
+            <h2>Live weather signal</h2>
+            <span id="weather-source">Open-Meteo</span>
+          </div>
+          <div class="weather-grid">
+            <div>
+              <span>Origin</span>
+              <strong id="origin-weather">Loading</strong>
+            </div>
+            <div>
+              <span>Destination</span>
+              <strong id="destination-weather">Loading</strong>
+            </div>
+          </div>
+          <div class="driver-list" id="weather-drivers"></div>
         </article>
       </section>
 
-      <section class="panel">
-        <h2>How it works</h2>
-        <ol class="flow-list">
-          <li>The content script detects train results on <code>bahn.de</code>.</li>
-          <li>It extracts train number, departure, destination, and a simple leg list.</li>
-          <li>The backend returns estimated delay minutes per leg.</li>
-          <li>The page gets an in-place overlay with experimental adjusted timing hints.</li>
-        </ol>
+      <section class="content-grid">
+        <article class="module">
+          <div class="module-head">
+            <h2>Historical DB data in this folder</h2>
+            <span id="history-count">Loading</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Train</th>
+                  <th>Route</th>
+                  <th>Stops</th>
+                  <th>Avg delay</th>
+                  <th>15+ risk</th>
+                </tr>
+              </thead>
+              <tbody id="route-table"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="module">
+          <div class="module-head">
+            <h2>Risk drivers</h2>
+            <span>Explainable baseline</span>
+          </div>
+          <ul class="explain-list" id="risk-drivers"></ul>
+        </article>
       </section>
 
-      <section class="panel" id="install">
-        <h2>Install options</h2>
-        <div class="download-grid">
-          <article class="download-card">
-            <h3>Firefox</h3>
-            <p>Available now for local testing.</p>
-            <a class="button button-primary" href="/dist/bahn-delay-overlay-firefox.zip" download>Download ZIP</a>
-          </article>
-          <article class="download-card download-card-disabled">
-            <h3>Chrome</h3>
-            <p>Planned after the Firefox path stabilizes.</p>
-            <button class="button button-disabled" disabled>Coming later</button>
-          </article>
-          <article class="download-card download-card-disabled">
-            <h3>Safari</h3>
-            <p>Planned after the Firefox path stabilizes.</p>
-            <button class="button button-disabled" disabled>Coming later</button>
-          </article>
-        </div>
-      </section>
-
-      <section class="panel">
-        <h2>Local steps</h2>
-        <pre class="terminal"><code>./run-local.sh
-
-Open: http://localhost:3000/landing-page/
-Backend: http://localhost:8080/health
-
-Firefox:
-1. Open about:debugging#/runtime/this-firefox
-2. Click "Load Temporary Add-on"
-3. Select firefox-extension/manifest.json
-</code></pre>
+      <section class="footnote">
+        <strong>Data pipeline:</strong>
+        <span>
+          local train stop events from <code>data/sample/train_stop_events_sample.csv</code>, station coordinates from
+          <code>data/app/stations.json</code>, and live forecast data from Open-Meteo.
+        </span>
       </section>
     </main>
 
     <script src="/landing-page/app.js"></script>
   </body>
 </html>
-

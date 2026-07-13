@@ -1,0 +1,5 @@
+service_date,train_id,train_number,train_type,origin_station,destination_station,station_id,station_name,stop_sequence,planned_arrival_time,planned_departure_time,route_id
+2025-01-12,ICE703-20250112,ICE 703,ICE,Berlin Hbf,Muenchen Hbf,LEIPZIG_HBF,Leipzig Hbf,2,2025-01-12 09:13:00,2025-01-12 09:16:00,BER-MUC
+2025-01-12,ICE703-20250112,ICE 703,ICE,Berlin Hbf,Muenchen Hbf,MUENCHEN_HBF,Muenchen Hbf,4,2025-01-12 12:02:00,2025-01-12 12:02:00,BER-MUC
+2025-01-12,ICE579-20250112,ICE 579,ICE,Hamburg Hbf,Koeln Hbf,KOELN_HBF,Koeln Hbf,4,2025-01-12 11:48:00,2025-01-12 11:48:00,HAM-CGN
+2025-01-12,RE1-20250112,RE 1,RE,Berlin Hbf,Frankfurt Oder,FRANKFURT_ODER,Frankfurt Oder,3,2025-01-12 18:18:00,2025-01-12 18:18:00,RE1-BER-FFO

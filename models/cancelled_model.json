@@ -1,0 +1,325 @@
+{
+  "model_type": "empirical_risk_baseline",
+  "target": "cancelled",
+  "kind": "classification",
+  "global_mean": 0.13636363636363635,
+  "row_count": 22,
+  "groups": [
+    {
+      "name": "train_station_bucket",
+      "columns": [
+        "train_number",
+        "station_key",
+        "hour_bucket"
+      ],
+      "prior_weight": 10.0,
+      "mapping": {
+        "ICE 579||DORTMUND_HBF||midday": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "ICE 579||HAMBURG_HBF||morning_peak": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "ICE 579||HANNOVER_HBF||morning_peak": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "ICE 579||KOELN_HBF||midday": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "ICE 703||BERLIN_HBF||morning_peak": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "ICE 703||LEIPZIG_HBF||morning_peak": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "ICE 703||MUENCHEN_HBF||midday": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "ICE 703||NUERNBERG_HBF||midday": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "RE 1||BERLIN_HBF||evening_peak": {
+          "mean": 0.5,
+          "count": 2
+        },
+        "RE 1||ERKNER||evening_peak": {
+          "mean": 0.5,
+          "count": 2
+        },
+        "RE 1||FRANKFURT_ODER||evening_peak": {
+          "mean": 0.5,
+          "count": 2
+        }
+      }
+    },
+    {
+      "name": "route_station_weekday",
+      "columns": [
+        "route_key",
+        "station_key",
+        "day_of_week"
+      ],
+      "prior_weight": 12.0,
+      "mapping": {
+        "Berlin Hbf -> Frankfurt Oder||BERLIN_HBF||4": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Frankfurt Oder||BERLIN_HBF||5": {
+          "mean": 1.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Frankfurt Oder||ERKNER||4": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Frankfurt Oder||ERKNER||5": {
+          "mean": 1.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Frankfurt Oder||FRANKFURT_ODER||4": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Frankfurt Oder||FRANKFURT_ODER||5": {
+          "mean": 1.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Muenchen Hbf||BERLIN_HBF||0": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Muenchen Hbf||BERLIN_HBF||1": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Muenchen Hbf||LEIPZIG_HBF||0": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Muenchen Hbf||LEIPZIG_HBF||1": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Muenchen Hbf||MUENCHEN_HBF||0": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Muenchen Hbf||MUENCHEN_HBF||1": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Muenchen Hbf||NUERNBERG_HBF||0": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Berlin Hbf -> Muenchen Hbf||NUERNBERG_HBF||1": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Hamburg Hbf -> Koeln Hbf||DORTMUND_HBF||2": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Hamburg Hbf -> Koeln Hbf||DORTMUND_HBF||3": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Hamburg Hbf -> Koeln Hbf||HAMBURG_HBF||2": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Hamburg Hbf -> Koeln Hbf||HAMBURG_HBF||3": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Hamburg Hbf -> Koeln Hbf||HANNOVER_HBF||2": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Hamburg Hbf -> Koeln Hbf||HANNOVER_HBF||3": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Hamburg Hbf -> Koeln Hbf||KOELN_HBF||2": {
+          "mean": 0.0,
+          "count": 1
+        },
+        "Hamburg Hbf -> Koeln Hbf||KOELN_HBF||3": {
+          "mean": 0.0,
+          "count": 1
+        }
+      }
+    },
+    {
+      "name": "route_station",
+      "columns": [
+        "route_key",
+        "station_key"
+      ],
+      "prior_weight": 18.0,
+      "mapping": {
+        "Berlin Hbf -> Frankfurt Oder||BERLIN_HBF": {
+          "mean": 0.5,
+          "count": 2
+        },
+        "Berlin Hbf -> Frankfurt Oder||ERKNER": {
+          "mean": 0.5,
+          "count": 2
+        },
+        "Berlin Hbf -> Frankfurt Oder||FRANKFURT_ODER": {
+          "mean": 0.5,
+          "count": 2
+        },
+        "Berlin Hbf -> Muenchen Hbf||BERLIN_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "Berlin Hbf -> Muenchen Hbf||LEIPZIG_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "Berlin Hbf -> Muenchen Hbf||MUENCHEN_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "Berlin Hbf -> Muenchen Hbf||NUERNBERG_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "Hamburg Hbf -> Koeln Hbf||DORTMUND_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "Hamburg Hbf -> Koeln Hbf||HAMBURG_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "Hamburg Hbf -> Koeln Hbf||HANNOVER_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "Hamburg Hbf -> Koeln Hbf||KOELN_HBF": {
+          "mean": 0.0,
+          "count": 2
+        }
+      }
+    },
+    {
+      "name": "train_number",
+      "columns": [
+        "train_number"
+      ],
+      "prior_weight": 20.0,
+      "mapping": {
+        "ICE 579": {
+          "mean": 0.0,
+          "count": 8
+        },
+        "ICE 703": {
+          "mean": 0.0,
+          "count": 8
+        },
+        "RE 1": {
+          "mean": 0.5,
+          "count": 6
+        }
+      }
+    },
+    {
+      "name": "route",
+      "columns": [
+        "route_key"
+      ],
+      "prior_weight": 25.0,
+      "mapping": {
+        "Berlin Hbf -> Frankfurt Oder": {
+          "mean": 0.5,
+          "count": 6
+        },
+        "Berlin Hbf -> Muenchen Hbf": {
+          "mean": 0.0,
+          "count": 8
+        },
+        "Hamburg Hbf -> Koeln Hbf": {
+          "mean": 0.0,
+          "count": 8
+        }
+      }
+    },
+    {
+      "name": "station",
+      "columns": [
+        "station_key"
+      ],
+      "prior_weight": 25.0,
+      "mapping": {
+        "BERLIN_HBF": {
+          "mean": 0.25,
+          "count": 4
+        },
+        "DORTMUND_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "ERKNER": {
+          "mean": 0.5,
+          "count": 2
+        },
+        "FRANKFURT_ODER": {
+          "mean": 0.5,
+          "count": 2
+        },
+        "HAMBURG_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "HANNOVER_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "KOELN_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "LEIPZIG_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "MUENCHEN_HBF": {
+          "mean": 0.0,
+          "count": 2
+        },
+        "NUERNBERG_HBF": {
+          "mean": 0.0,
+          "count": 2
+        }
+      }
+    },
+    {
+      "name": "train_type",
+      "columns": [
+        "train_type"
+      ],
+      "prior_weight": 40.0,
+      "mapping": {
+        "ICE": {
+          "mean": 0.0,
+          "count": 16
+        },
+        "RE": {
+          "mean": 0.5,
+          "count": 6
+        }
+      }
+    }
+  ]
+}

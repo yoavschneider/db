@@ -1,0 +1,12 @@
+{
+  "rows": 6,
+  "base_rate": 0.1667,
+  "brier_score": 0.182,
+  "accuracy_at_0_5": 0.8333,
+  "mean_prediction": 0.3747,
+  "train_rows": 16,
+  "validation_rows": 6,
+  "target": "delay_15",
+  "model_out": "models/delay_15_model.json",
+  "model_rows": 22
+}

@@ -1,0 +1,162 @@
+[
+  {
+    "id": "BERLIN_HBF",
+    "name": "Berlin Hbf",
+    "city": "Berlin",
+    "state": "Berlin",
+    "latitude": 52.5251,
+    "longitude": 13.3694
+  },
+  {
+    "id": "MUENCHEN_HBF",
+    "name": "Muenchen Hbf",
+    "city": "Muenchen",
+    "state": "Bayern",
+    "latitude": 48.1402,
+    "longitude": 11.5583
+  },
+  {
+    "id": "HAMBURG_HBF",
+    "name": "Hamburg Hbf",
+    "city": "Hamburg",
+    "state": "Hamburg",
+    "latitude": 53.5535,
+    "longitude": 10.0064
+  },
+  {
+    "id": "KOELN_HBF",
+    "name": "Koeln Hbf",
+    "city": "Koeln",
+    "state": "Nordrhein-Westfalen",
+    "latitude": 50.943,
+    "longitude": 6.9588
+  },
+  {
+    "id": "FRANKFURT_MAIN_HBF",
+    "name": "Frankfurt Main Hbf",
+    "city": "Frankfurt am Main",
+    "state": "Hessen",
+    "latitude": 50.1071,
+    "longitude": 8.6638
+  },
+  {
+    "id": "LEIPZIG_HBF",
+    "name": "Leipzig Hbf",
+    "city": "Leipzig",
+    "state": "Sachsen",
+    "latitude": 51.3454,
+    "longitude": 12.3822
+  },
+  {
+    "id": "HANNOVER_HBF",
+    "name": "Hannover Hbf",
+    "city": "Hannover",
+    "state": "Niedersachsen",
+    "latitude": 52.3772,
+    "longitude": 9.7418
+  },
+  {
+    "id": "DORTMUND_HBF",
+    "name": "Dortmund Hbf",
+    "city": "Dortmund",
+    "state": "Nordrhein-Westfalen",
+    "latitude": 51.5176,
+    "longitude": 7.4593
+  },
+  {
+    "id": "NUERNBERG_HBF",
+    "name": "Nuernberg Hbf",
+    "city": "Nuernberg",
+    "state": "Bayern",
+    "latitude": 49.4454,
+    "longitude": 11.0839
+  },
+  {
+    "id": "FRANKFURT_ODER",
+    "name": "Frankfurt Oder",
+    "city": "Frankfurt Oder",
+    "state": "Brandenburg",
+    "latitude": 52.337,
+    "longitude": 14.5479
+  },
+  {
+    "id": "ERKNER",
+    "name": "Erkner",
+    "city": "Erkner",
+    "state": "Brandenburg",
+    "latitude": 52.4292,
+    "longitude": 13.752
+  },
+  {
+    "id": "STUTTGART_HBF",
+    "name": "Stuttgart Hbf",
+    "city": "Stuttgart",
+    "state": "Baden-Wuerttemberg",
+    "latitude": 48.7834,
+    "longitude": 9.1816
+  },
+  {
+    "id": "DUESSELDORF_HBF",
+    "name": "Duesseldorf Hbf",
+    "city": "Duesseldorf",
+    "state": "Nordrhein-Westfalen",
+    "latitude": 51.2203,
+    "longitude": 6.7928
+  },
+  {
+    "id": "DRESDEN_HBF",
+    "name": "Dresden Hbf",
+    "city": "Dresden",
+    "state": "Sachsen",
+    "latitude": 51.0406,
+    "longitude": 13.7312
+  },
+  {
+    "id": "BREMEN_HBF",
+    "name": "Bremen Hbf",
+    "city": "Bremen",
+    "state": "Bremen",
+    "latitude": 53.0831,
+    "longitude": 8.8138
+  },
+  {
+    "id": "ESSEN_HBF",
+    "name": "Essen Hbf",
+    "city": "Essen",
+    "state": "Nordrhein-Westfalen",
+    "latitude": 51.4514,
+    "longitude": 7.0148
+  },
+  {
+    "id": "MANNHEIM_HBF",
+    "name": "Mannheim Hbf",
+    "city": "Mannheim",
+    "state": "Baden-Wuerttemberg",
+    "latitude": 49.4797,
+    "longitude": 8.4697
+  },
+  {
+    "id": "KARLSRUHE_HBF",
+    "name": "Karlsruhe Hbf",
+    "city": "Karlsruhe",
+    "state": "Baden-Wuerttemberg",
+    "latitude": 48.9938,
+    "longitude": 8.4009
+  },
+  {
+    "id": "FREIBURG_HBF",
+    "name": "Freiburg Hbf",
+    "city": "Freiburg",
+    "state": "Baden-Wuerttemberg",
+    "latitude": 47.9978,
+    "longitude": 7.8424
+  },
+  {
+    "id": "WOLFSBURG_HBF",
+    "name": "Wolfsburg Hbf",
+    "city": "Wolfsburg",
+    "state": "Niedersachsen",
+    "latitude": 52.4291,
+    "longitude": 10.7876
+  }
+]

@@ -1,0 +1,32 @@
+feature_name,family,description,available_horizon,source,leakage_note
+hour_of_day,schedule,Planned event hour,T-24h,timetable,Safe if based on planned time
+day_of_week,schedule,Weekday index,T-24h,timetable,Safe
+month,schedule,Calendar month,T-24h,timetable,Safe
+is_weekend,schedule,Weekend flag,T-24h,timetable,Safe
+hour_bucket,schedule,Operational time bucket,T-24h,timetable,Safe
+train_type,schedule,ICE IC EC RE RB S,T-24h,timetable,Safe
+stop_sequence,schedule,Stop order in route,T-24h,timetable,Safe
+route_key,schedule,Origin to destination route,T-24h,timetable,Safe
+prior_delay_train_mean,history,Prior mean delay for train number,T-24h,historical actuals,Must use only rows before prediction time
+prior_delay_route_mean,history,Prior mean delay for route,T-24h,historical actuals,Must use only rows before prediction time
+prior_delay_station_mean,history,Prior mean delay for station,T-24h,historical actuals,Must use only rows before prediction time
+prior_delay_route_station_mean,history,Prior mean delay for route and station,T-24h,historical actuals,Must use only rows before prediction time
+prior_cancel_route_rate,history,Prior cancellation rate for route,T-24h,historical actuals,Must use only rows before prediction time
+station_historical_avg_delay,station,Historical average station delay,T-24h,historical actuals,Must be lagged
+is_major_hub,station,Large hub station flag,T-24h,station metadata,Safe if static
+trains_on_same_segment_same_hour,network,Traffic density on segment,T-3h,timetable or live feed,Use only known planned or past/live rows
+avg_delay_on_corridor_last_2h,network,Recent corridor delay,T-1h/live,real-time actuals,Must not include future trains
+cancelled_trains_on_corridor_today,network,Same-day corridor cancellations,T-1h/live,real-time actuals,Must include only events already known
+current_delay,live,Current known train delay,live,real-time feed,Only valid after journey starts
+delay_at_previous_station,live,Delay at previous stop,live,real-time feed,Only valid for en-route prediction
+delay_trend_last_3_stops,live,Recent delay trend,live,real-time feed,Only valid after enough stops
+wind_gust_max_route,weather,Maximum forecast wind gust along route,T-24h/weather forecast,DWD or weather provider,Use forecast for future not actual measurements
+rain_24h_max_route,weather,Maximum 24h accumulated rain along route,T-24h/weather forecast,DWD or weather provider,Use forecast for future
+snow_risk_route,weather,Snow or ice risk along route,T-24h/weather forecast,DWD or weather provider,Use forecast for future
+storm_warning_route,weather,Storm warning along route,T-24h/weather warnings,DWD or weather provider,Use warnings available before prediction
+construction_on_route,construction,Planned works on route,T-24h,DB construction/disruption feed,Safe if planned before prediction
+speed_restriction_on_segment,construction,Temporary speed restriction,T-24h/live,infrastructure feed,Use known restrictions only
+planned_closure_on_route,construction,Closure or replacement service,T-24h,DB disruption feed,Safe if known before prediction
+public_holiday,calendar,Public holiday flag,T-24h,calendar,Safe
+school_holiday,calendar,School holiday flag by state,T-24h,calendar,Safe
+major_event_near_station,event,Football fair festival event,T-24h,event data,Safe if scheduled before prediction

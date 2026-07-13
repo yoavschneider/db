@@ -1,0 +1,12 @@
+{
+  "rows": 6,
+  "base_rate": 0.5,
+  "brier_score": 0.5,
+  "accuracy_at_0_5": 0.5,
+  "mean_prediction": 0.0,
+  "train_rows": 16,
+  "validation_rows": 6,
+  "target": "cancelled",
+  "model_out": "models/cancelled_model.json",
+  "model_rows": 22
+}
