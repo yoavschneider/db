@@ -27,5 +27,34 @@ services:
         condition: service_healthy
     restart: "no"
 
+  model-service:
+    build:
+      context: .
+      dockerfile: model_service/Dockerfile
+    environment:
+      MONGO_URI: mongodb://mongo:27017
+      MONGO_DATABASE: db_risk_factor
+    ports:
+      - "${MODEL_SERVICE_PORT:-8090}:8090"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      MODEL_SERVICE_URL: http://model-service:8090
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    depends_on:
+      model-service:
+        condition: service_healthy
+
 volumes:
   mongo_data:

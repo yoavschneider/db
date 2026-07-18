@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import lightgbm as lgb
+import pandas as pd
+
+from model_service.features import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, build_training_table
+
+CATEGORICAL_INDICES = [FEATURE_COLUMNS.index(col) for col in CATEGORICAL_COLUMNS]
+
+
+def build_category_maps(table: pd.DataFrame) -> dict[str, dict[str, int]]:
+    return {
+        col: {value: code for code, value in enumerate(sorted(table[col].astype(str).unique()))}
+        for col in CATEGORICAL_COLUMNS
+    }
+
+
+def encode_categoricals(frame: pd.DataFrame, category_maps: dict[str, dict[str, int]]) -> pd.DataFrame:
+    encoded = frame.copy()
+    for col, mapping in category_maps.items():
+        unknown_code = len(mapping)
+        encoded[col] = encoded[col].astype(str).map(mapping).fillna(unknown_code).astype(int)
+    return encoded
+
+
+def matrix_for(frame: pd.DataFrame, category_maps: dict[str, dict[str, int]]) -> pd.DataFrame:
+    return encode_categoricals(frame, category_maps)[FEATURE_COLUMNS].astype(float)
+
+
+def chronological_split(frame: pd.DataFrame, valid_fraction: float = 0.2) -> tuple[pd.DataFrame, pd.DataFrame]:
+    sorted_frame = frame.sort_values("event_time")
+    split = max(int(len(sorted_frame) * (1 - valid_fraction)), 1)
+    if split >= len(sorted_frame):
+        return sorted_frame, sorted_frame.iloc[0:0]
+    return sorted_frame.iloc[:split].copy(), sorted_frame.iloc[split:].copy()
+
+
+def train_booster(x: pd.DataFrame, y: pd.Series, objective: str) -> lgb.Booster:
+    dataset = lgb.Dataset(x, label=y, categorical_feature=CATEGORICAL_INDICES, free_raw_data=False)
+    params = {
+        "objective": objective,
+        "num_leaves": 31,
+        "min_child_samples": 5,
+        "verbose": -1,
+    }
+    return lgb.train(params, dataset, num_boost_round=300)
+
+
+def train_models(history_csv_path: str, model_dir: str) -> dict:
+    raw = pd.read_csv(history_csv_path)
+    table = build_training_table(raw)
+    category_maps = build_category_maps(table)
+    train_frame, valid_frame = chronological_split(table)
+
+    delay_train = train_frame[train_frame["cancelled"] == 0].dropna(subset=["arrival_delay_min"])
+    delay_valid = valid_frame[valid_frame["cancelled"] == 0].dropna(subset=["arrival_delay_min"])
+    delay_booster = train_booster(matrix_for(delay_train, category_maps), delay_train["arrival_delay_min"], "regression")
+
+    cancel_booster = train_booster(matrix_for(train_frame, category_maps), train_frame["cancelled"], "binary")
+
+    metrics = {
+        "delay_minutes": evaluate_regression(delay_booster, delay_valid, category_maps),
+        "cancellation": evaluate_classification(cancel_booster, valid_frame, category_maps),
+        "train_rows": len(train_frame),
+        "valid_rows": len(valid_frame),
+    }
+
+    out_dir = Path(model_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    delay_booster.save_model(str(out_dir / "delay_minutes_model.txt"))
+    cancel_booster.save_model(str(out_dir / "cancellation_model.txt"))
+    (out_dir / "category_maps.json").write_text(json.dumps(category_maps, indent=2), encoding="utf-8")
+    (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    return metrics
+
+
+def evaluate_regression(booster: lgb.Booster, valid_frame: pd.DataFrame, category_maps: dict) -> dict:
+    if valid_frame.empty:
+        return {"rows": 0}
+    prediction = booster.predict(matrix_for(valid_frame, category_maps))
+    return {
+        "rows": len(valid_frame),
+        "mae_min": round(float((prediction - valid_frame["arrival_delay_min"]).abs().mean()), 2),
+    }
+
+
+def evaluate_classification(booster: lgb.Booster, valid_frame: pd.DataFrame, category_maps: dict) -> dict:
+    if valid_frame.empty:
+        return {"rows": 0}
+    prediction = booster.predict(matrix_for(valid_frame, category_maps))
+    actual = valid_frame["cancelled"]
+    return {
+        "rows": len(valid_frame),
+        "base_rate": round(float(actual.mean()), 4),
+        "brier_score": round(float(((prediction - actual) ** 2).mean()), 4),
+    }
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Train the LightGBM delay/cancellation models.")
+    parser.add_argument("--input", required=True, help="CSV file with train_stop_events rows.")
+    parser.add_argument("--model-dir", default="model_service/models")
+    args = parser.parse_args()
+    print(json.dumps(train_models(args.input, args.model_dir), indent=2))

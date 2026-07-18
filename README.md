@@ -18,30 +18,38 @@ train + station + planned time + prediction horizon -> delay/cancellation risk
 - Sample future timetable data
 - Station coordinate catalog for the visual app
 - Browser-side weather integration with Open-Meteo forecast data
-- Python baseline model that trains and predicts without heavy ML dependencies
+- Python baseline (empirical averages) and a LightGBM model service for delay minutes + cancellation probability
+- A script to fetch real historical data from [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data)
 - Static visual route search page for origin/destination risk checks
-- Existing Go backend and Firefox extension scaffold
+- Go backend that serves estimates from the model service, and a Firefox extension that overlays them on bahn.de
 
 ## Project Structure
 
 ```text
 /
-├── backend/                 # Existing Go API scaffold
+├── backend/                       # Go API: takes a journey, calls model-service, returns per-leg estimates
+├── model_service/                 # Python FastAPI service: trains/serves the LightGBM delay + cancellation models
 ├── data/
-│   ├── app/                 # Station coordinates for the visual app
-│   └── sample/              # Small CSV samples for training and prediction
+│   ├── app/                       # Station coordinates for the visual app
+│   ├── sample/                    # Small CSV samples for training and prediction
+│   └── real/                      # Real data fetched via scripts/fetch_deutsche_bahn_data.py (gitignored)
 ├── docs/
 │   ├── api.md
 │   ├── data_contract.md
 │   ├── feature_catalog.csv
 │   └── methodology_he.md
-├── firefox-extension/       # Existing Firefox overlay scaffold
-├── landing-page/            # Visual overview page
+├── firefox-extension/             # Overlays estimates onto bahn.de journey cards
+├── landing-page/                  # Visual overview page
+├── scripts/
+│   ├── fetch_deutsche_bahn_data.py  # Download + convert real DB data to the train_stop_events contract
+│   ├── evaluate_predictions.py      # Compare logged predictions (Mongo) against actual outcomes
+│   └── import_mongo.py
 ├── schema/
 │   └── train_stop_events.sql
 ├── src/
-│   └── db_delay_predictor/  # Python starter kit
+│   └── db_delay_predictor/        # Original empirical-baseline Python starter kit
 ├── requirements.txt
+├── requirements-model-service.txt
 └── run-local.sh
 ```
 
@@ -61,6 +69,8 @@ The most important targets are:
 - `delay_30`: arrival delay of 30 minutes or more
 - `cancelled`: cancelled stop or trip
 - `arrival_delay_min`: delay in minutes
+
+Real historical data can be fetched from [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data) via `scripts/fetch_deutsche_bahn_data.py`.
 
 ## Visual Route Search
 
@@ -168,26 +178,67 @@ At prediction time it combines matching historical groups with global smoothing 
 
 This is intentionally transparent. It is the benchmark that a future LightGBM/XGBoost model should beat.
 
-## Recommended Build Path
+## Model Service (LightGBM)
 
-1. Normalize your DB historical data into `train_stop_events`.
-2. Train `delay_15`, `delay_30`, and `cancelled` baselines.
-3. Validate with a time split, never a random split.
-4. Add weather forecast features along the route.
-5. Add construction and planned disruption features.
-6. Add network congestion and same-day corridor delay features.
-7. Replace or complement the baseline with LightGBM/XGBoost.
-8. Wire the model output into the Go API and Firefox overlay.
+`model_service/` is a standalone FastAPI service that trains and serves two LightGBM models per request leg:
 
-## Existing Overlay Scaffold
+- expected delay in minutes (regression, with a low/high range from the matched group's volatility)
+- cancellation probability (binary classification)
 
-The existing Go backend currently returns synthetic delay estimates. The long-term plan is:
+Features are point-in-time correct: rolling 7/30/90-day delay means (and 30-day volatility) per train number, route, and station, plus schedule features (weekday, month, season, hour bucket, German public holidays). See `model_service/features.py`.
 
-```text
-Firefox content script -> Go API -> trained risk model -> DB risk overlay
+Install dependencies and fetch real historical data:
+
+```bash
+pip install -r requirements-model-service.txt
+python scripts/fetch_deutsche_bahn_data.py --months 2024-07 2024-08 --output data/real/train_stop_events.csv
 ```
 
-For local visual testing of the page:
+Run the service and train it:
+
+```bash
+HISTORY_CSV_PATH=data/real/train_stop_events.csv uvicorn model_service.app:app --port 8090
+curl -X POST http://localhost:8090/train -H "Content-Type: application/json" -d '{}'
+```
+
+Or train from the command line directly (writes the same artifacts under `model_service/models/`):
+
+```bash
+python -m model_service.train --input data/real/train_stop_events.csv --model-dir model_service/models
+```
+
+Ask for an estimate:
+
+```bash
+curl -X POST http://localhost:8090/predict -H "Content-Type: application/json" -d '{
+  "trainNumber": "ICE 703",
+  "trainType": "ICE",
+  "departureTime": "2026-07-20T08:00:00",
+  "legs": [{"from": "Berlin Hbf", "to": "Muenchen Hbf"}]
+}'
+```
+
+Every `/predict` call is logged to Mongo (`predictions` collection, set `MONGO_URI`/`MONGO_DATABASE`; logging is skipped with a warning if Mongo isn't reachable). Once real outcomes land in `train_stop_events`, check how the model is actually doing:
+
+```bash
+python scripts/evaluate_predictions.py
+```
+
+## Go Backend + Firefox Overlay
+
+```text
+Firefox content script -> Go API (backend/) -> model_service (LightGBM) -> DB risk overlay
+```
+
+The backend takes a journey (train number, legs, departure time) and forwards it to `model_service` via `MODEL_SERVICE_URL` (default `http://localhost:8090`), returning per-leg delay minutes (point + range) and cancellation probability.
+
+Run everything together, including packaging the extension:
+
+```bash
+./run-local.sh
+```
+
+This builds and starts `model_service` (port 8090), trains it once from the checked-in sample data, starts the Go `backend` (port 8080), and starts the landing page (port 3000). For local visual testing of just the landing page:
 
 ```bash
 python -m http.server 3000
@@ -198,3 +249,12 @@ Then open:
 ```text
 http://localhost:3000/landing-page/
 ```
+
+## Next Steps
+
+1. Fetch and use the full real dataset (`scripts/fetch_deutsche_bahn_data.py`) instead of the bundled sample.
+2. Add weather forecast features along the route (Open-Meteo, then DWD).
+3. Add construction and planned disruption features.
+4. Add live network congestion and same-day corridor delay features.
+5. Add a live DB timetable/station search so the backend resolves real trains, not just caller-supplied legs.
+6. Build an admin dashboard on top of `/train`, `predictions`, and `scripts/evaluate_predictions.py` for retraining and accuracy monitoring.

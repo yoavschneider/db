@@ -92,8 +92,19 @@
       trainNumber: trainNumbers[0],
       departure,
       destination,
+      departureTime: departureTimeFromMatch(timeMatches[0]),
       legs: [{ from: departure, to: destination }]
     };
+  }
+
+  function departureTimeFromMatch(hhmm) {
+    const match = (hhmm || "").match(/^(\d{1,2}):(\d{2})$/);
+    if (!match) {
+      return undefined;
+    }
+    const now = new Date();
+    now.setHours(Number(match[1]), Number(match[2]), 0, 0);
+    return now.toISOString();
   }
 
   async function fetchEstimate(journey) {
@@ -111,16 +122,18 @@
 
   function renderEstimate(card, journey, estimate) {
     const total = estimate.totalEstimatedDelayMinutes || 0;
+    const cancellationProbability = estimate.totalCancellationProbability || 0;
     const copy = getCopy();
     const reimbursementEligible = total >= 60;
     const legs = (estimate.legs || [])
       .map((leg) => {
-        return `${leg.from} → +${leg.estimatedDelayMinutes} ${copy.minute}`;
+        const range = `+${leg.estimatedDelayMinutesLow}–${leg.estimatedDelayMinutesHigh}`;
+        return `${leg.from} → ${range} ${copy.minute} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
       })
       .join("\n");
     const hint = [
       copy.estimatedDelay,
-      `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}`,
+      `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}, ${Math.round(cancellationProbability * 100)}% ${copy.cancellationRisk}`,
       legs,
       reimbursementEligible ? copy.reimbursementHint : null,
       copy.disclaimer
@@ -289,7 +302,8 @@
         estimatedDelay: "Geschätzte Verspätung",
         minute: "Min.",
         total: "insgesamt",
-        disclaimer: "Experimentelle Schätzung aus dem lokalen Mock-Backend.",
+        cancellationRisk: "Ausfallrisiko",
+        disclaimer: "Schätzung auf Basis historischer Daten, kein offizielles DB-Angebot.",
         unavailable: "Verspätungsschätzung nicht verfügbar",
         unavailableMarker: "nicht verfügbar",
         reimbursementMarker: "25 % Erstattung",
@@ -301,7 +315,8 @@
       estimatedDelay: "Estimated delay",
       minute: "min",
       total: "total",
-      disclaimer: "Experimental estimate from the local mock backend.",
+      cancellationRisk: "cancellation risk",
+      disclaimer: "Estimate based on historical data, not an official DB source.",
       unavailable: "Estimated delay unavailable",
       unavailableMarker: "unavailable",
       reimbursementMarker: "25% refund",

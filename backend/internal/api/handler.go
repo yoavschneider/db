@@ -48,7 +48,13 @@ func (h *Handler) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, h.delayService.Estimate(req))
+	estimate, err := h.delayService.Estimate(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, estimate)
 }
 
 func validate(req model.EstimateRequest) error {

@@ -12,9 +12,10 @@ import (
 
 func main() {
 	addr := envOrDefault("PORT", "8080")
+	modelServiceURL := envOrDefault("MODEL_SERVICE_URL", "http://localhost:8090")
 
 	mux := http.NewServeMux()
-	handler := api.NewHandler(delay.NewService())
+	handler := api.NewHandler(delay.NewService(modelServiceURL))
 	handler.Register(mux)
 
 	server := &http.Server{

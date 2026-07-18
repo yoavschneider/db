@@ -1,0 +1,163 @@
+"""Point-in-time-correct feature engineering, shared by training and serving.
+
+Every historical aggregate here is computed with a strict "before this
+moment" cutoff, so training and inference can share the exact same function
+and there is no risk of using future information to predict the past.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+import holidays
+
+DE_HOLIDAYS = holidays.Germany()
+
+CATEGORICAL_COLUMNS = ["train_type", "route_key", "station_key", "hour_bucket", "season"]
+
+HISTORY_NUMERIC_COLUMNS = [
+    "train_delay_mean_7d", "train_delay_mean_30d", "train_delay_mean_90d",
+    "route_delay_mean_7d", "route_delay_mean_30d", "route_delay_mean_90d",
+    "station_delay_mean_7d", "station_delay_mean_30d", "station_delay_mean_90d",
+    "train_delay_std_30d", "route_delay_std_30d", "station_delay_std_30d",
+    "route_cancel_rate_30d",
+]
+
+SCHEDULE_NUMERIC_COLUMNS = [
+    "hour_of_day", "day_of_week", "month", "is_weekend", "is_public_holiday", "stop_sequence",
+]
+
+FEATURE_COLUMNS = CATEGORICAL_COLUMNS + SCHEDULE_NUMERIC_COLUMNS + HISTORY_NUMERIC_COLUMNS
+
+_WINDOWS = [("7d", pd.Timedelta(days=7)), ("30d", pd.Timedelta(days=30)), ("90d", pd.Timedelta(days=90))]
+_GROUP_SPECS = [("train_number", "train"), ("route_key", "route"), ("station_key", "station")]
+
+
+def load_history_csv(path: str) -> pd.DataFrame:
+    return canonicalize(pd.read_csv(path))
+
+
+def canonicalize(df: pd.DataFrame) -> pd.DataFrame:
+    frame = df.copy()
+    frame["planned_arrival_time"] = pd.to_datetime(frame.get("planned_arrival_time"), errors="coerce")
+    frame["planned_departure_time"] = pd.to_datetime(frame.get("planned_departure_time"), errors="coerce")
+    frame["event_time"] = frame["planned_arrival_time"].fillna(frame["planned_departure_time"])
+
+    frame["actual_arrival_time"] = pd.to_datetime(frame.get("actual_arrival_time"), errors="coerce")
+    frame["arrival_delay_min"] = (
+        (frame["actual_arrival_time"] - frame["planned_arrival_time"]).dt.total_seconds().div(60)
+    )
+
+    frame["cancelled"] = normalize_bool(frame.get("cancelled"))
+    frame.loc[frame["cancelled"] == 1, "arrival_delay_min"] = pd.NA
+
+    frame["train_number"] = frame["train_number"].astype(str)
+    frame["train_type"] = frame["train_type"].astype(str)
+    frame["route_key"] = frame["origin_station"].astype(str) + " -> " + frame["destination_station"].astype(str)
+    station_id = frame["station_id"] if "station_id" in frame.columns else frame["station_name"]
+    frame["station_key"] = station_id.fillna(frame["station_name"]).astype(str)
+    frame["stop_sequence"] = pd.to_numeric(frame.get("stop_sequence"), errors="coerce").fillna(0).astype(int)
+
+    return frame.dropna(subset=["event_time"]).sort_values("event_time").reset_index(drop=True)
+
+
+def normalize_bool(value: pd.Series | None) -> pd.Series:
+    if value is None:
+        return pd.Series(dtype=int)
+    normalized = value.fillna(False)
+    if normalized.dtype == bool:
+        return normalized.astype(int)
+    return normalized.astype(str).str.strip().str.lower().isin({"1", "true", "yes", "y"}).astype(int)
+
+
+def hour_bucket(hour: int) -> str:
+    if hour < 6:
+        return "night"
+    if hour < 10:
+        return "morning_peak"
+    if hour < 16:
+        return "midday"
+    if hour < 20:
+        return "evening_peak"
+    return "late"
+
+
+def season_for_month(month: int) -> str:
+    return ["winter", "winter", "spring", "spring", "spring", "summer", "summer", "summer", "autumn", "autumn", "autumn", "winter"][month - 1]
+
+
+def schedule_scalar_features(event_time: pd.Timestamp) -> dict:
+    hour = event_time.hour
+    dow = event_time.dayofweek
+    month = event_time.month
+    return {
+        "hour_of_day": hour,
+        "day_of_week": dow,
+        "month": month,
+        "is_weekend": int(dow in (5, 6)),
+        "is_public_holiday": int(event_time.date() in DE_HOLIDAYS),
+        "hour_bucket": hour_bucket(hour),
+        "season": season_for_month(month),
+    }
+
+
+def add_schedule_features(frame: pd.DataFrame) -> pd.DataFrame:
+    frame = frame.copy()
+    scalar = frame["event_time"].apply(schedule_scalar_features).apply(pd.Series)
+    return pd.concat([frame, scalar], axis=1)
+
+
+def add_rolling_history_features(frame: pd.DataFrame) -> pd.DataFrame:
+    """Rolling per-group delay stats using only rows strictly before each row's event_time."""
+    indexed = frame.set_index("event_time")
+    for label, offset in _WINDOWS:
+        for col, prefix in _GROUP_SPECS:
+            roll = indexed.groupby(col)["arrival_delay_min"].rolling(offset, min_periods=1, closed="left")
+            indexed[f"{prefix}_delay_mean_{label}"] = roll.mean().reset_index(level=0, drop=True)
+            if label == "30d":
+                indexed[f"{prefix}_delay_std_{label}"] = roll.std().reset_index(level=0, drop=True)
+    cancel_roll = indexed.groupby("route_key")["cancelled"].rolling("30D", min_periods=1, closed="left")
+    indexed["route_cancel_rate_30d"] = cancel_roll.mean().reset_index(level=0, drop=True)
+    return indexed.reset_index()
+
+
+def build_training_table(raw: pd.DataFrame) -> pd.DataFrame:
+    frame = canonicalize(raw)
+    frame = add_rolling_history_features(frame)
+    frame = add_schedule_features(frame)
+    return frame
+
+
+def snapshot_features(
+    history: pd.DataFrame,
+    event_time: pd.Timestamp,
+    train_number: str,
+    train_type: str,
+    route_key: str,
+    station_key: str,
+    stop_sequence: int = 0,
+) -> dict:
+    """Same aggregates as add_rolling_history_features, computed for one live query."""
+    past = history[history["event_time"] < event_time]
+
+    features: dict = {}
+    for label, delta in _WINDOWS:
+        window_df = past[past["event_time"] >= event_time - delta]
+        for col, value, prefix in [
+            ("train_number", train_number, "train"),
+            ("route_key", route_key, "route"),
+            ("station_key", station_key, "station"),
+        ]:
+            subset = window_df.loc[window_df[col] == value, "arrival_delay_min"]
+            features[f"{prefix}_delay_mean_{label}"] = subset.mean() if len(subset) else None
+            if label == "30d":
+                features[f"{prefix}_delay_std_{label}"] = subset.std() if len(subset) > 1 else None
+        if label == "30d":
+            route_cancel = window_df.loc[window_df["route_key"] == route_key, "cancelled"]
+            features["route_cancel_rate_30d"] = route_cancel.mean() if len(route_cancel) else None
+
+    features.update(schedule_scalar_features(event_time))
+    features["train_type"] = train_type
+    features["route_key"] = route_key
+    features["station_key"] = station_key
+    features["stop_sequence"] = stop_sequence
+    return features

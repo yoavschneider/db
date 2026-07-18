@@ -8,3 +8,5 @@ tmp/
 *.log
 .idea/
 AGENTS.md
+data/real/
+model_service/models/

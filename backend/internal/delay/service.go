@@ -1,62 +1,117 @@
 package delay
 
 import (
-	"math/rand"
-	"sync"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"time"
 
 	"bahn-delay-overlay/backend/internal/model"
 )
 
 type Service struct {
-	rng   *rand.Rand
-	rngMu sync.Mutex
+	modelServiceURL string
+	httpClient      *http.Client
 }
 
-func NewService() *Service {
+func NewService(modelServiceURL string) *Service {
 	return &Service{
-		rng: rand.New(rand.NewSource(time.Now().UnixNano())),
+		modelServiceURL: modelServiceURL,
+		httpClient:      &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
-func (s *Service) Estimate(req model.EstimateRequest) model.EstimateResponse {
-	legs := make([]model.JourneyLegEstimate, 0, len(req.Legs))
-	total := 0
+type predictLeg struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
 
+type predictRequest struct {
+	TrainNumber   string       `json:"trainNumber"`
+	TrainType     string       `json:"trainType"`
+	DepartureTime string       `json:"departureTime,omitempty"`
+	Legs          []predictLeg `json:"legs"`
+}
+
+type predictLegEstimate struct {
+	From                    string  `json:"from"`
+	To                      string  `json:"to"`
+	DelayMinutes            int     `json:"delayMinutes"`
+	DelayMinutesLow         int     `json:"delayMinutesLow"`
+	DelayMinutesHigh        int     `json:"delayMinutesHigh"`
+	CancellationProbability float64 `json:"cancellationProbability"`
+	Explanation             string  `json:"explanation"`
+}
+
+type predictResponse struct {
+	Legs []predictLegEstimate `json:"legs"`
+}
+
+func (s *Service) Estimate(req model.EstimateRequest) (model.EstimateResponse, error) {
+	legs := make([]predictLeg, 0, len(req.Legs))
 	for _, leg := range req.Legs {
-		delay := s.sampleDelay()
-		total += delay
+		legs = append(legs, predictLeg{From: leg.From, To: leg.To})
+	}
 
-		legs = append(legs, model.JourneyLegEstimate{
-			From:                  leg.From,
-			To:                    leg.To,
-			EstimatedDelayMinutes: delay,
+	body, err := json.Marshal(predictRequest{
+		TrainNumber:   req.TrainNumber,
+		TrainType:     req.TrainType,
+		DepartureTime: req.DepartureTime,
+		Legs:          legs,
+	})
+	if err != nil {
+		return model.EstimateResponse{}, fmt.Errorf("encode predict request: %w", err)
+	}
+
+	httpReq, err := http.NewRequest(http.MethodPost, s.modelServiceURL+"/predict", bytes.NewReader(body))
+	if err != nil {
+		return model.EstimateResponse{}, fmt.Errorf("build predict request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.httpClient.Do(httpReq)
+	if err != nil {
+		return model.EstimateResponse{}, fmt.Errorf("call model service: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return model.EstimateResponse{}, fmt.Errorf("model service returned status %d", resp.StatusCode)
+	}
+
+	var parsed predictResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return model.EstimateResponse{}, fmt.Errorf("decode predict response: %w", err)
+	}
+
+	return toEstimateResponse(req.TrainNumber, parsed), nil
+}
+
+func toEstimateResponse(trainNumber string, parsed predictResponse) model.EstimateResponse {
+	legEstimates := make([]model.JourneyLegEstimate, 0, len(parsed.Legs))
+	totalDelay := 0
+	survivalProbability := 1.0
+
+	for _, leg := range parsed.Legs {
+		totalDelay += leg.DelayMinutes
+		survivalProbability *= 1 - leg.CancellationProbability
+
+		legEstimates = append(legEstimates, model.JourneyLegEstimate{
+			From:                      leg.From,
+			To:                        leg.To,
+			EstimatedDelayMinutes:     leg.DelayMinutes,
+			EstimatedDelayMinutesLow:  leg.DelayMinutesLow,
+			EstimatedDelayMinutesHigh: leg.DelayMinutesHigh,
+			CancellationProbability:   leg.CancellationProbability,
+			Explanation:               leg.Explanation,
 		})
 	}
 
 	return model.EstimateResponse{
-		TrainNumber:                req.TrainNumber,
-		TotalEstimatedDelayMinutes: total,
-		Legs:                       legs,
-	}
-}
-
-func (s *Service) sampleDelay() int {
-	s.rngMu.Lock()
-	defer s.rngMu.Unlock()
-
-	roll := s.rng.Intn(100)
-
-	switch {
-	case roll < 45:
-		return s.rng.Intn(6)
-	case roll < 75:
-		return 6 + s.rng.Intn(15)
-	case roll < 92:
-		return 21 + s.rng.Intn(39)
-	case roll < 98:
-		return 60 + s.rng.Intn(60)
-	default:
-		return 120 + s.rng.Intn(61)
+		TrainNumber:                  trainNumber,
+		TotalEstimatedDelayMinutes:   totalDelay,
+		TotalCancellationProbability: 1 - survivalProbability,
+		Legs:                         legEstimates,
 	}
 }
