@@ -63,11 +63,16 @@ def canonicalize(df: pd.DataFrame) -> pd.DataFrame:
     frame["cancelled"] = normalize_bool(frame.get("cancelled"))
     frame.loc[frame["cancelled"] == 1, "arrival_delay_min"] = pd.NA
 
-    frame["train_number"] = frame["train_number"].astype(str)
-    frame["train_type"] = frame["train_type"].astype(str)
-    frame["route_key"] = frame["origin_station"].astype(str) + " -> " + frame["destination_station"].astype(str)
+    # .astype(str) on an object-dtype column leaves None/NaN entries as float NaN
+    # instead of stringifying them, which later breaks sorted() in build_category_maps
+    # ("'<' not supported between instances of 'float' and 'str'"); fillna first.
+    frame["train_number"] = frame["train_number"].fillna("unknown").astype(str)
+    frame["train_type"] = frame["train_type"].fillna("unknown").astype(str)
+    frame["route_key"] = (
+        frame["origin_station"].fillna("unknown").astype(str) + " -> " + frame["destination_station"].fillna("unknown").astype(str)
+    )
     station_id = frame["station_id"] if "station_id" in frame.columns else frame["station_name"]
-    frame["station_key"] = station_id.fillna(frame["station_name"]).astype(str)
+    frame["station_key"] = station_id.fillna(frame["station_name"]).fillna("unknown").astype(str)
     frame["stop_sequence"] = pd.to_numeric(frame.get("stop_sequence"), errors="coerce").fillna(0).astype(int)
 
     return frame.dropna(subset=["event_time"]).sort_values("event_time").reset_index(drop=True)
