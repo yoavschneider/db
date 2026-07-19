@@ -6,3 +6,4 @@ pandas>=2.0
 huggingface-hub>=0.24
 pyarrow>=17
 pymongo>=4.10,<5
+requests>=2.31
