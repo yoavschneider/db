@@ -119,18 +119,35 @@ def add_schedule_features(frame: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([frame, scalar], axis=1)
 
 
+def _assign_rolling(indexed: pd.DataFrame, grouped, roll_result: pd.Series, row_ids: pd.Series) -> pd.Series:
+    """Align a groupby().rolling() result back onto indexed's row order.
+
+    event_time (the rolling index) commonly has duplicates (many trains scheduled at
+    the same minute), so a plain label-based reassignment raises "cannot reindex on
+    an axis with duplicate labels". Route the values through the always-unique row id
+    instead of the timestamp.
+    """
+    values = roll_result.reset_index(level=0, drop=True)
+    ordered_ids = grouped[row_ids.name].apply(lambda s: s).reset_index(level=0, drop=True)
+    return pd.Series(values.values, index=ordered_ids.values).reindex(indexed[row_ids.name]).values
+
+
 def add_rolling_history_features(frame: pd.DataFrame) -> pd.DataFrame:
     """Rolling per-group delay stats using only rows strictly before each row's event_time."""
-    indexed = frame.set_index("event_time")
+    indexed = frame.reset_index(drop=True)
+    indexed["_row_id"] = indexed.index
+    indexed = indexed.set_index("event_time")
     for label, offset in _WINDOWS:
         for col, prefix in _GROUP_SPECS:
-            roll = indexed.groupby(col)["arrival_delay_min"].rolling(offset, min_periods=1, closed="left")
-            indexed[f"{prefix}_delay_mean_{label}"] = roll.mean().reset_index(level=0, drop=True)
+            grouped = indexed.groupby(col)
+            roll = grouped["arrival_delay_min"].rolling(offset, min_periods=1, closed="left")
+            indexed[f"{prefix}_delay_mean_{label}"] = _assign_rolling(indexed, grouped, roll.mean(), indexed["_row_id"])
             if label == "30d":
-                indexed[f"{prefix}_delay_std_{label}"] = roll.std().reset_index(level=0, drop=True)
-    cancel_roll = indexed.groupby("route_key")["cancelled"].rolling("30D", min_periods=1, closed="left")
-    indexed["route_cancel_rate_30d"] = cancel_roll.mean().reset_index(level=0, drop=True)
-    return indexed.reset_index()
+                indexed[f"{prefix}_delay_std_{label}"] = _assign_rolling(indexed, grouped, roll.std(), indexed["_row_id"])
+    cancel_grouped = indexed.groupby("route_key")
+    cancel_roll = cancel_grouped["cancelled"].rolling("30D", min_periods=1, closed="left")
+    indexed["route_cancel_rate_30d"] = _assign_rolling(indexed, cancel_grouped, cancel_roll.mean(), indexed["_row_id"])
+    return indexed.reset_index().drop(columns="_row_id")
 
 
 def build_training_table(raw: pd.DataFrame) -> pd.DataFrame:
