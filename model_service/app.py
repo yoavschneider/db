@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo import MongoClient
+from pymongo.errors import BulkWriteError
 
 from model_service.features import FEATURE_COLUMNS, load_history, snapshot_features
 from model_service.train import train_models
@@ -289,12 +290,24 @@ def _run_fetch(since_days: int) -> None:
                 converted = to_train_stop_events(raw)
                 del raw
                 converted = converted[pd.to_datetime(converted["planned_arrival_time"]) >= cutoff]
+                # the source data has multiple realtime snapshots per (date, train, station,
+                # stop); train_stop_events has a unique index on that key, so keep only the
+                # latest snapshot per key to satisfy it.
+                converted = converted.drop_duplicates(
+                    subset=["service_date", "train_id", "station_id", "stop_sequence"], keep="last"
+                )
                 # .where(..., None) on a datetime64 column casts None back to NaT, which
                 # pymongo can't encode; go through object dtype so None actually sticks.
                 docs = converted.astype(object).where(pd.notna(converted), None).to_dict("records")
                 del converted
                 if docs:
-                    collection.insert_many(docs)
+                    try:
+                        collection.insert_many(docs, ordered=False)
+                    except BulkWriteError as error:
+                        write_errors = error.details.get("writeErrors", [])
+                        if any(e["code"] != 11000 for e in write_errors):
+                            raise
+                        _log(fetch_status, round(step / total_steps * 95), f"{month}: skipped {len(write_errors)} duplicate rows")
                 month_rows += len(docs)
                 rows_since_log += len(docs)
                 if rows_since_log >= _LOG_EVERY_ROWS:
