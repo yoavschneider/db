@@ -37,7 +37,10 @@ def download_months(months: list[str] | None, cache_dir: Path) -> list[Path]:
 
 
 def to_train_stop_events(raw: pd.DataFrame) -> pd.DataFrame:
-    frame = raw.copy()
+    # ponytail: some monthly parquet files ship duplicate-named columns (upstream data
+    # quality issue); duplicates break boolean indexing ("cannot reindex on an axis
+    # with duplicate labels"), so drop repeats and keep the first occurrence.
+    frame = raw.loc[:, ~raw.columns.duplicated()].copy()
     frame["arrival_planned_time"] = pd.to_datetime(frame["arrival_planned_time"], errors="coerce")
     frame["departure_planned_time"] = pd.to_datetime(frame["departure_planned_time"], errors="coerce")
 
