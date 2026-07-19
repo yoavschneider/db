@@ -23,7 +23,7 @@ def download_months(months: list[str] | None, cache_dir: Path) -> list[Path]:
     from huggingface_hub import snapshot_download
 
     patterns = (
-        [f"monthly_processed_data/{month}.parquet" for month in months]
+        [f"monthly_processed_data/data-{month}.parquet" for month in months]
         if months
         else ["monthly_processed_data/*.parquet"]
     )

@@ -19,8 +19,9 @@ train + station + planned time + prediction horizon -> delay/cancellation risk
 - Station coordinate catalog for the visual app
 - Browser-side weather integration with Open-Meteo forecast data
 - Python baseline (empirical averages) and a LightGBM model service for delay minutes + cancellation probability
-- A script to fetch real historical data from [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data)
+- A script (and an admin-page button) to fetch real historical data from [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data) into Mongo
 - Static visual route search page for origin/destination risk checks
+- Admin page: recent prediction calls, retrospective accuracy, and one-click data fetch + retraining with live progress/logs
 - Go backend that serves estimates from the model service, and a Firefox extension that overlays them on bahn.de
 
 ## Project Structure
@@ -39,18 +40,21 @@ train + station + planned time + prediction horizon -> delay/cancellation risk
 │   ├── feature_catalog.csv
 │   └── methodology_he.md
 ├── firefox-extension/             # Overlays estimates onto bahn.de journey cards
-├── landing-page/                  # Visual overview page
+├── landing-page/
+│   ├── index.html / app.js        # Visual route search page
+│   └── admin.html / admin.js      # Admin page: calls, accuracy, data fetch + training progress
 ├── scripts/
 │   ├── fetch_deutsche_bahn_data.py  # Download + convert real DB data to the train_stop_events contract
 │   ├── evaluate_predictions.py      # Compare logged predictions (Mongo) against actual outcomes
-│   └── import_mongo.py
+│   └── import_mongo.py              # Load a train_stop_events CSV into Mongo (TRAIN_STOP_EVENTS_CSV env var)
 ├── schema/
 │   └── train_stop_events.sql
 ├── src/
 │   └── db_delay_predictor/        # Original empirical-baseline Python starter kit
 ├── requirements.txt
 ├── requirements-model-service.txt
-└── run-local.sh
+├── docker-compose.yml              # mongo, mongo-seed, model-service, backend, landing-page
+└── run-local.sh                    # Wraps `docker compose up` for the four long-running services
 ```
 
 ## Data Model
@@ -137,22 +141,29 @@ $env:PYTHONPATH = "src"
 python -m db_delay_predictor.train --input data/sample/train_stop_events_sample.csv --target delay_15 --model-out models/delay_15_model.json
 ```
 
-## Run MongoDB Locally
+## Run Everything With Docker Compose
 
-Start MongoDB and load the checked-in sample data plus the saved model artifacts:
+`docker-compose.yml` defines the whole stack: `mongo`, `model-service`, `backend`, `landing-page`, plus an optional one-off `mongo-seed` job. `./run-local.sh` is a thin wrapper around it that also packages the Firefox extension and waits for each service's health check:
 
 ```bash
-docker compose up --build
+./run-local.sh
 ```
 
-MongoDB is available at `mongodb://localhost:27018` by default (set `MONGO_PORT` to choose a different host port). The data is saved in the Docker volume `mongo_data`, under database `db_risk_factor`, in these collections:
+Or drive compose directly:
 
-- `train_stop_events` — historical sample records
-- `future_timetable` — future schedule rows ready for prediction
-- `models` — saved model JSON, one document per target
-- `model_metrics` — validation metrics, one document per target
+```bash
+docker compose up --build -d mongo model-service backend landing-page
+```
 
-The `mongo-seed` service exits after loading the data. Re-running the command refreshes all four collections from the repository files. To open a Mongo shell:
+MongoDB is available at `mongodb://localhost:27018` by default (set `MONGO_PORT` to choose a different host port), persisted in the Docker volume `mongo_data`, database `db_risk_factor`. `model_service` reads its training data from Mongo's `train_stop_events` collection when it has rows, falling back to the checked-in CSV sample otherwise (see [Model Service](#model-service-lightgbm)).
+
+`mongo-seed` is **not** started automatically — it does a full replace of `train_stop_events`/`future_timetable`/`models`/`model_metrics` from the checked-in sample files, which would overwrite any real data you fetched. Run it manually only when you want the sample data loaded (e.g. a completely fresh environment):
+
+```bash
+docker compose run --rm mongo-seed
+```
+
+To open a Mongo shell:
 
 ```bash
 docker compose exec mongo mongosh db_risk_factor
@@ -187,24 +198,57 @@ This is intentionally transparent. It is the benchmark that a future LightGBM/XG
 
 Features are point-in-time correct: rolling 7/30/90-day delay means (and 30-day volatility) per train number, route, and station, plus schedule features (weekday, month, season, hour bucket, German public holidays). See `model_service/features.py`.
 
-Install dependencies and fetch real historical data:
+`model_service` loads training history from Mongo's `train_stop_events` collection whenever it has rows, and falls back to the checked-in CSV sample (`HISTORY_CSV_PATH`) otherwise — see `load_history_raw` in `model_service/features.py`.
+
+### Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Service + model readiness |
+| `POST` | `/predict` | Per-leg delay/cancellation estimate; every call is logged to Mongo's `predictions` collection |
+| `POST` | `/train` | Kick off training in the background (409 if already running) |
+| `GET` | `/train/status` | Training job state, progress, log lines, last trained time + metrics |
+| `POST` | `/data/fetch` | Fetch real DB data (`{"sinceDays": 90}`) from HuggingFace into `train_stop_events`, replacing it |
+| `GET` | `/data/status` | Data-fetch job state, progress, log lines |
+| `GET` | `/calls?limit=100` | Recent logged predictions |
+| `GET` | `/accuracy` | Retrospective accuracy: joins logged predictions against actual outcomes in `train_stop_events` |
+
+### Admin page
+
+The easiest way to drive all of the above is the admin page:
+
+```text
+http://localhost:3000/landing-page/admin.html
+```
+
+It shows recent calls and retrospective accuracy, and has two buttons with live progress bars + log panels: **Fetch data** (pulls the last N days of real DB data into Mongo — a large-ish network operation, since the dataset ships one ~600MB parquet file per month) and **Start training**. Point it at a different `model_service` instance via the URL field at the top (saved to `localStorage`).
+
+### Command line
+
+Fetch real historical data and write it to a CSV (instead of, or in addition to, the admin page's fetch):
 
 ```bash
 pip install -r requirements-model-service.txt
 python scripts/fetch_deutsche_bahn_data.py --months 2024-07 2024-08 --output data/real/train_stop_events.csv
 ```
 
+Load a CSV into Mongo's `train_stop_events` (defaults to the sample file; point `TRAIN_STOP_EVENTS_CSV` at real data instead):
+
+```bash
+TRAIN_STOP_EVENTS_CSV=data/real/train_stop_events.csv MONGO_URI=mongodb://localhost:27018 python scripts/import_mongo.py
+```
+
 Run the service and train it:
 
 ```bash
-HISTORY_CSV_PATH=data/real/train_stop_events.csv uvicorn model_service.app:app --port 8090
+uvicorn model_service.app:app --port 8090
 curl -X POST http://localhost:8090/train -H "Content-Type: application/json" -d '{}'
 ```
 
-Or train from the command line directly (writes the same artifacts under `model_service/models/`):
+Or train from the command line directly (writes the same artifacts under `model_service/models/`, and reads Mongo first if `--mongo-uri` is set and has data, else the `--input` CSV):
 
 ```bash
-python -m model_service.train --input data/real/train_stop_events.csv --model-dir model_service/models
+python -m model_service.train --input data/real/train_stop_events.csv --model-dir model_service/models --mongo-uri mongodb://localhost:27018
 ```
 
 Ask for an estimate:
@@ -218,7 +262,7 @@ curl -X POST http://localhost:8090/predict -H "Content-Type: application/json" -
 }'
 ```
 
-Every `/predict` call is logged to Mongo (`predictions` collection, set `MONGO_URI`/`MONGO_DATABASE`; logging is skipped with a warning if Mongo isn't reachable). Once real outcomes land in `train_stop_events`, check how the model is actually doing:
+Logging is skipped with a warning if Mongo isn't reachable. Once real outcomes land in `train_stop_events`, check how the model is actually doing (same join the admin page's `/accuracy` does, as a script):
 
 ```bash
 python scripts/evaluate_predictions.py
@@ -238,7 +282,7 @@ Run everything together, including packaging the extension:
 ./run-local.sh
 ```
 
-This builds and starts `model_service` (port 8090), trains it once from the checked-in sample data, starts the Go `backend` (port 8080), and starts the landing page (port 3000). For local visual testing of just the landing page:
+This runs `docker compose up --build` for `mongo` (port 27018), `model_service` (port 8090, trained once from whatever data Mongo/CSV has), the Go `backend` (port 8080), and the landing page (port 3000) — see [Run Everything With Docker Compose](#run-everything-with-docker-compose). For local visual testing of just the landing page:
 
 ```bash
 python -m http.server 3000
@@ -252,9 +296,8 @@ http://localhost:3000/landing-page/
 
 ## Next Steps
 
-1. Fetch and use the full real dataset (`scripts/fetch_deutsche_bahn_data.py`) instead of the bundled sample.
-2. Add weather forecast features along the route (Open-Meteo, then DWD).
-3. Add construction and planned disruption features.
-4. Add live network congestion and same-day corridor delay features.
-5. Add a live DB timetable/station search so the backend resolves real trains, not just caller-supplied legs.
-6. Build an admin dashboard on top of `/train`, `predictions`, and `scripts/evaluate_predictions.py` for retraining and accuracy monitoring.
+1. Add weather forecast features along the route (Open-Meteo, then DWD).
+2. Add construction and planned disruption features.
+3. Add live network congestion and same-day corridor delay features.
+4. Add a live DB timetable/station search so the backend resolves real trains, not just caller-supplied legs.
+5. `/data/fetch` replaces all of `train_stop_events` on every run; switch to an upsert so re-fetching doesn't drop actuals for predictions still awaiting an outcome.

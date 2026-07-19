@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Callable, Optional
 
 import lightgbm as lgb
 import pandas as pd
 
-from model_service.features import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, build_training_table
+from model_service.features import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, build_training_table, load_history_raw
 
 CATEGORICAL_INDICES = [FEATURE_COLUMNS.index(col) for col in CATEGORICAL_COLUMNS]
 
@@ -49,23 +51,37 @@ def train_booster(x: pd.DataFrame, y: pd.Series, objective: str) -> lgb.Booster:
     return lgb.train(params, dataset, num_boost_round=300)
 
 
-def train_models(history_csv_path: str, model_dir: str) -> dict:
-    raw = pd.read_csv(history_csv_path)
+def train_models(
+    model_dir: str,
+    mongo_uri: str,
+    mongo_database: str,
+    on_progress: Optional[Callable[[int, str], None]] = None,
+) -> dict:
+    def report(progress: int, message: str) -> None:
+        if on_progress:
+            on_progress(progress, message)
+
+    report(5, "loading history")
+    raw = load_history_raw(mongo_uri, mongo_database)
     table = build_training_table(raw)
     category_maps = build_category_maps(table)
     train_frame, valid_frame = chronological_split(table)
 
+    report(30, "training delay model")
     delay_train = train_frame[train_frame["cancelled"] == 0].dropna(subset=["arrival_delay_min"])
     delay_valid = valid_frame[valid_frame["cancelled"] == 0].dropna(subset=["arrival_delay_min"])
     delay_booster = train_booster(matrix_for(delay_train, category_maps), delay_train["arrival_delay_min"], "regression")
 
+    report(60, "training cancellation model")
     cancel_booster = train_booster(matrix_for(train_frame, category_maps), train_frame["cancelled"], "binary")
 
+    report(85, "evaluating")
     metrics = {
         "delay_minutes": evaluate_regression(delay_booster, delay_valid, category_maps),
         "cancellation": evaluate_classification(cancel_booster, valid_frame, category_maps),
         "train_rows": len(train_frame),
         "valid_rows": len(valid_frame),
+        "trained_at": datetime.now(UTC).isoformat(),
     }
 
     out_dir = Path(model_dir)
@@ -74,6 +90,7 @@ def train_models(history_csv_path: str, model_dir: str) -> dict:
     cancel_booster.save_model(str(out_dir / "cancellation_model.txt"))
     (out_dir / "category_maps.json").write_text(json.dumps(category_maps, indent=2), encoding="utf-8")
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    report(100, "done")
     return metrics
 
 
@@ -102,8 +119,9 @@ def evaluate_classification(booster: lgb.Booster, valid_frame: pd.DataFrame, cat
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Train the LightGBM delay/cancellation models.")
-    parser.add_argument("--input", required=True, help="CSV file with train_stop_events rows.")
+    parser = argparse.ArgumentParser(description="Train the LightGBM delay/cancellation models from Mongo's train_stop_events.")
     parser.add_argument("--model-dir", default="model_service/models")
+    parser.add_argument("--mongo-uri", default="mongodb://localhost:27017")
+    parser.add_argument("--mongo-database", default="db_risk_factor")
     args = parser.parse_args()
-    print(json.dumps(train_models(args.input, args.model_dir), indent=2))
+    print(json.dumps(train_models(args.model_dir, mongo_uri=args.mongo_uri, mongo_database=args.mongo_database), indent=2))

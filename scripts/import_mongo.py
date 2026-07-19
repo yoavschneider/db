@@ -18,6 +18,9 @@ from pymongo import ASCENDING, MongoClient
 ROOT_DIR = Path(__file__).resolve().parents[1]
 DATABASE_NAME = os.getenv("MONGO_DATABASE", "db_risk_factor")
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
+# ponytail: env var keeps this a one-flag switch between the checked-in sample
+# and a real CSV produced by scripts/fetch_deutsche_bahn_data.py.
+TRAIN_STOP_EVENTS_CSV = os.getenv("TRAIN_STOP_EVENTS_CSV", str(ROOT_DIR / "data/sample/train_stop_events_sample.csv"))
 
 
 def csv_documents(path: Path) -> list[dict[str, object]]:
@@ -40,7 +43,7 @@ def main() -> None:
     client.admin.command("ping")
     database = client[DATABASE_NAME]
 
-    historical_events = csv_documents(ROOT_DIR / "data/sample/train_stop_events_sample.csv")
+    historical_events = csv_documents(Path(TRAIN_STOP_EVENTS_CSV))
     future_timetable = csv_documents(ROOT_DIR / "data/sample/future_timetable_sample.csv")
     replace_collection(database, "train_stop_events", historical_events)
     replace_collection(database, "future_timetable", future_timetable)

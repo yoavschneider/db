@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pandas as pd
 import holidays
+from pymongo import MongoClient
 
 DE_HOLIDAYS = holidays.Germany()
 
@@ -32,8 +33,20 @@ _WINDOWS = [("7d", pd.Timedelta(days=7)), ("30d", pd.Timedelta(days=30)), ("90d"
 _GROUP_SPECS = [("train_number", "train"), ("route_key", "route"), ("station_key", "station")]
 
 
-def load_history_csv(path: str) -> pd.DataFrame:
-    return canonicalize(pd.read_csv(path))
+def load_history_raw(mongo_uri: str, mongo_database: str) -> pd.DataFrame:
+    """train_stop_events rows from Mongo. Raises if Mongo is unreachable or empty -
+    real data must be fetched (admin page's "Fetch data", or scripts/fetch_deutsche_bahn_data.py
+    + scripts/import_mongo.py) before this will return anything."""
+    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=2000)
+    client.admin.command("ping")
+    docs = list(client[mongo_database]["train_stop_events"].find({}, {"_id": 0}))
+    if not docs:
+        raise RuntimeError("train_stop_events is empty; fetch real data first")
+    return pd.DataFrame(docs)
+
+
+def load_history(mongo_uri: str, mongo_database: str) -> pd.DataFrame:
+    return canonicalize(load_history_raw(mongo_uri, mongo_database))
 
 
 def canonicalize(df: pd.DataFrame) -> pd.DataFrame:

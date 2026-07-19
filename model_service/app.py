@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import UTC, datetime
+import threading
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -14,15 +15,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo import MongoClient
 
-from model_service.features import FEATURE_COLUMNS, load_history_csv, snapshot_features
+from model_service.features import FEATURE_COLUMNS, load_history, snapshot_features
 from model_service.train import train_models
+from scripts.fetch_deutsche_bahn_data import HF_REPO, to_train_stop_events
 
-HISTORY_CSV_PATH = os.getenv("HISTORY_CSV_PATH", "data/sample/train_stop_events_sample.csv")
 MODEL_DIR = os.getenv("MODEL_DIR", "model_service/models")
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 MONGO_DATABASE = os.getenv("MONGO_DATABASE", "db_risk_factor")
 DEFAULT_DELAY_SPREAD = 8.0
 
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("model_service")
 
 app = FastAPI(title="DB delay/cancellation model service")
@@ -77,7 +79,6 @@ class PredictResponse(BaseModel):
 
 
 class TrainRequest(BaseModel):
-    historyCsvPath: Optional[str] = None
     modelDir: Optional[str] = None
 
 
@@ -92,9 +93,13 @@ class ModelState:
     def ready(self) -> bool:
         return self.delay_booster is not None and self.cancel_booster is not None and self.history is not None
 
-    def load(self, history_csv_path: str, model_dir: str) -> None:
+    def load(self, model_dir: str) -> None:
         model_path = Path(model_dir)
-        self.history = load_history_csv(history_csv_path)
+        try:
+            self.history = load_history(MONGO_URI, MONGO_DATABASE)
+        except Exception as error:  # noqa: BLE001 - no real data fetched yet is a normal cold-start state
+            logger.warning("No history loaded: %s", error)
+            self.history = None
         delay_model_path = model_path / "delay_minutes_model.txt"
         cancel_model_path = model_path / "cancellation_model.txt"
         category_maps_path = model_path / "category_maps.json"
@@ -107,9 +112,28 @@ class ModelState:
 state = ModelState()
 
 
+# ponytail: single global dict per job is enough for a one-operator admin panel;
+# add a lock/queue if concurrent requests for the same job ever become a real risk.
+def _new_job_status() -> dict:
+    return {"state": "idle", "progress": 0, "message": "", "logs": [], "error": None}
+
+
+def _log(status: dict, progress: int, message: str) -> None:
+    status["progress"] = progress
+    status["message"] = message
+    status["logs"].append({"time": datetime.now(UTC).isoformat(), "message": message})
+    logger.info(message)
+
+
+train_status = _new_job_status()
+fetch_status = _new_job_status()
+
+
 @app.on_event("startup")
 def _startup() -> None:
-    state.load(HISTORY_CSV_PATH, MODEL_DIR)
+    logger.info("loading model from %s", MODEL_DIR)
+    state.load(MODEL_DIR)
+    logger.info("model ready=%s", state.ready)
 
 
 @app.get("/health")
@@ -117,18 +141,211 @@ def health() -> dict:
     return {"status": "ok", "modelReady": state.ready}
 
 
+def _run_training(model_dir: str) -> None:
+    try:
+        train_status.update(state="running", progress=0, error=None, logs=[])
+        _log(train_status, 0, "starting training")
+        metrics = train_models(
+            model_dir,
+            mongo_uri=MONGO_URI,
+            mongo_database=MONGO_DATABASE,
+            on_progress=lambda progress, message: _log(train_status, progress, message),
+        )
+        state.load(model_dir)
+        train_status["state"] = "done"
+        train_status["metrics"] = metrics
+        _log(train_status, 100, "done")
+    except Exception as error:  # noqa: BLE001 - surface any training failure to the admin UI
+        train_status["state"] = "error"
+        train_status["error"] = str(error)
+        _log(train_status, train_status["progress"], f"error: {error}")
+
+
 @app.post("/train")
 def train(req: TrainRequest) -> dict:
-    history_csv_path = req.historyCsvPath or HISTORY_CSV_PATH
+    if train_status["state"] == "running":
+        raise HTTPException(status_code=409, detail="Training already in progress")
+
     model_dir = req.modelDir or MODEL_DIR
-    metrics = train_models(history_csv_path, model_dir)
-    state.load(history_csv_path, model_dir)
-    return metrics
+    threading.Thread(target=_run_training, args=(model_dir,), daemon=True).start()
+    return {"status": "started"}
+
+
+@app.get("/train/status")
+def training_status() -> dict:
+    metrics_path = Path(MODEL_DIR) / "metrics.json"
+    last_trained_at = None
+    last_metrics = None
+    if metrics_path.exists():
+        last_metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+        last_trained_at = last_metrics.get("trained_at")
+    return {**train_status, "lastTrainedAt": last_trained_at, "lastMetrics": last_metrics}
+
+
+class FetchDataRequest(BaseModel):
+    sinceDays: int = 90
+
+
+def _months_for_days(since_days: int) -> list[str]:
+    """The dataset only ships whole-month files, so covering the last N days
+    means pulling every month that range touches."""
+    end = datetime.now(UTC)
+    cursor = (end - timedelta(days=since_days)).replace(day=1)
+    months = []
+    while cursor <= end:
+        months.append(f"{cursor.year:04d}-{cursor.month:02d}")
+        cursor = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return months
+
+
+# ponytail: monthly files are ~600MB each; holding several of them (raw + converted)
+# in memory at once is what OOM-killed the service before. Processing and writing one
+# month at a time bounds peak memory to roughly one month's worth, regardless of sinceDays.
+_RAW_PARQUET_COLUMNS = [
+    "station_name", "eva", "train_number", "final_destination_station",
+    "is_canceled", "train_type", "train_line_ride_id", "train_line_station_num",
+    "arrival_planned_time", "arrival_change_time", "departure_planned_time", "departure_change_time",
+]
+
+
+def _run_fetch(since_days: int) -> None:
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.utils import EntryNotFoundError
+
+    try:
+        fetch_status.update(state="running", progress=0, error=None, logs=[], rows=None)
+        months = _months_for_days(since_days)
+        _log(fetch_status, 0, f"fetching last {since_days} days -> months {', '.join(months)}")
+
+        client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
+        client.admin.command("ping")
+        collection = client[MONGO_DATABASE]["train_stop_events"]
+        collection.delete_many({})
+
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=since_days)
+        total_steps = len(months) * 2
+        step = 0
+        total_rows = 0
+
+        for month in months:
+            _log(fetch_status, round(step / total_steps * 95), f"downloading {month}")
+            try:
+                path = hf_hub_download(
+                    repo_id=HF_REPO,
+                    repo_type="dataset",
+                    filename=f"monthly_processed_data/data-{month}.parquet",
+                    local_dir="tmp/deutsche-bahn-data",
+                )
+            except EntryNotFoundError:
+                # the current month's file isn't published until the month ends
+                step += 2
+                _log(fetch_status, round(step / total_steps * 95), f"skipping {month}: not published yet")
+                continue
+            step += 1
+
+            _log(fetch_status, round(step / total_steps * 95), f"converting {month}")
+            raw = pd.read_parquet(path, columns=_RAW_PARQUET_COLUMNS)
+            converted = to_train_stop_events(raw)
+            del raw
+            converted = converted[pd.to_datetime(converted["planned_arrival_time"]) >= cutoff]
+            docs = converted.where(pd.notna(converted), None).to_dict("records")
+            del converted
+            step += 1
+
+            if docs:
+                collection.insert_many(docs)
+            total_rows += len(docs)
+            try:
+                os.remove(path)  # free disk before the next ~600MB month downloads
+            except OSError:
+                pass
+            _log(fetch_status, round(step / total_steps * 95), f"loaded {len(docs)} rows from {month}")
+
+        if total_rows == 0:
+            raise RuntimeError(f"None of the requested months ({', '.join(months)}) had data after filtering")
+
+        fetch_status["state"] = "done"
+        fetch_status["rows"] = total_rows
+        _log(fetch_status, 100, f"done: {total_rows} rows loaded into train_stop_events")
+    except Exception as error:  # noqa: BLE001 - surface any fetch failure to the admin UI
+        fetch_status["state"] = "error"
+        fetch_status["error"] = str(error)
+        _log(fetch_status, fetch_status["progress"], f"error: {error}")
+
+
+@app.post("/data/fetch")
+def fetch_data(req: FetchDataRequest) -> dict:
+    if fetch_status["state"] == "running":
+        raise HTTPException(status_code=409, detail="Fetch already in progress")
+    if req.sinceDays < 1:
+        raise HTTPException(status_code=400, detail="sinceDays must be at least 1")
+
+    threading.Thread(target=_run_fetch, args=(req.sinceDays,), daemon=True).start()
+    return {"status": "started"}
+
+
+@app.get("/data/status")
+def data_status() -> dict:
+    return fetch_status
+
+
+@app.get("/calls")
+def list_calls(limit: int = 100) -> dict:
+    collection = predictions_collection()
+    if collection is None:
+        return {"calls": []}
+    docs = list(collection.find().sort("predictedAt", -1).limit(limit))
+    for doc in docs:
+        doc["_id"] = str(doc["_id"])
+    return {"calls": docs}
+
+
+@app.get("/accuracy")
+def accuracy() -> dict:
+    collection = predictions_collection()
+    if collection is None or state.history is None:
+        return {"matchedLegs": 0, "totalCalls": 0}
+
+    docs = list(collection.find())
+    delay_errors = []
+    cancel_correct = 0
+    cancel_total = 0
+
+    for doc in docs:
+        departure_time = pd.Timestamp(doc["departureTime"])
+        window = state.history[
+            (state.history["event_time"] >= departure_time - pd.Timedelta(hours=6))
+            & (state.history["event_time"] <= departure_time + pd.Timedelta(hours=6))
+        ]
+        for leg in doc.get("legs", []):
+            candidates = window[
+                (window["train_number"] == str(doc["trainNumber"])) & (window["station_name"] == leg["to"])
+            ]
+            if candidates.empty:
+                continue
+            actual = candidates.iloc[(candidates["event_time"] - departure_time).abs().argsort().iloc[0]]
+
+            cancel_total += 1
+            actual_cancelled = bool(actual["cancelled"])
+            if actual_cancelled == (leg["cancellationProbability"] >= 0.5):
+                cancel_correct += 1
+
+            if not actual_cancelled and pd.notna(actual["arrival_delay_min"]):
+                delay_errors.append(abs(leg["delayMinutes"] - actual["arrival_delay_min"]))
+
+    return {
+        "totalCalls": len(docs),
+        "matchedLegs": cancel_total,
+        "delayMaeMin": round(sum(delay_errors) / len(delay_errors), 2) if delay_errors else None,
+        "cancellationAccuracy": round(cancel_correct / cancel_total, 4) if cancel_total else None,
+    }
 
 
 @app.post("/predict", response_model=PredictResponse)
 def predict(req: PredictRequest) -> PredictResponse:
+    started_at = datetime.now(UTC)
     if not state.ready:
+        logger.warning("predict rejected for train %s: model not ready", req.trainNumber)
         raise HTTPException(status_code=503, detail="Model not trained yet. Call /train first.")
 
     event_time = pd.Timestamp(req.departureTime) if req.departureTime else pd.Timestamp.now()
@@ -150,6 +367,8 @@ def predict(req: PredictRequest) -> PredictResponse:
 
     response = PredictResponse(legs=legs)
     log_prediction(req, event_time, response)
+    elapsed_ms = (datetime.now(UTC) - started_at).total_seconds() * 1000
+    logger.info("predict train=%s legs=%d took=%.0fms", req.trainNumber, len(response.legs), elapsed_ms)
     return response
 
 

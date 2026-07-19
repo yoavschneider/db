@@ -56,5 +56,12 @@ services:
       model-service:
         condition: service_healthy
 
+  landing-page:
+    build:
+      context: .
+      dockerfile: landing-page/Dockerfile
+    ports:
+      - "${LANDING_PORT:-3000}:80"
+
 volumes:
   mongo_data:

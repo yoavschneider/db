@@ -3,20 +3,15 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NETWORK="bahn-delay-overlay-net"
-BACKEND_IMAGE="bahn-delay-overlay-backend:local"
-BACKEND_CONTAINER="bahn-delay-overlay-backend"
-MODEL_IMAGE="bahn-delay-overlay-model:local"
-MODEL_CONTAINER="bahn-delay-overlay-model"
-LANDING_IMAGE="bahn-delay-overlay-landing:local"
-LANDING_CONTAINER="bahn-delay-overlay-landing"
-BACKEND_PORT="8080"
-MODEL_PORT="8090"
-LANDING_PORT="3000"
+cd "$ROOT_DIR"
+
+BACKEND_PORT="${BACKEND_PORT:-8080}"
+MODEL_PORT="${MODEL_SERVICE_PORT:-8090}"
+LANDING_PORT="${LANDING_PORT:-3000}"
+MONGO_PORT="${MONGO_PORT:-27018}"
 DIST_DIR="$ROOT_DIR/dist"
 
 mkdir -p "$DIST_DIR"
-docker network create "$NETWORK" >/dev/null 2>&1 || true
 
 package_firefox_extension() {
   local output="$DIST_DIR/bahn-delay-overlay-firefox.zip"
@@ -26,39 +21,6 @@ package_firefox_extension() {
     zip -qr "$output" .
   )
   printf 'Packaged Firefox extension: %s\n' "$output"
-}
-
-start_model_service() {
-  docker build -t "$MODEL_IMAGE" -f "$ROOT_DIR/model_service/Dockerfile" "$ROOT_DIR" >/dev/null
-  docker rm -f "$MODEL_CONTAINER" >/dev/null 2>&1 || true
-  docker run \
-    -d \
-    --name "$MODEL_CONTAINER" \
-    --network "$NETWORK" \
-    -p "$MODEL_PORT:8090" \
-    "$MODEL_IMAGE" >/dev/null
-}
-
-start_backend() {
-  docker build -t "$BACKEND_IMAGE" "$ROOT_DIR/backend" >/dev/null
-  docker rm -f "$BACKEND_CONTAINER" >/dev/null 2>&1 || true
-  docker run \
-    -d \
-    --name "$BACKEND_CONTAINER" \
-    --network "$NETWORK" \
-    -e "MODEL_SERVICE_URL=http://${MODEL_CONTAINER}:8090" \
-    -p "$BACKEND_PORT:8080" \
-    "$BACKEND_IMAGE" >/dev/null
-}
-
-start_landing_page() {
-  docker build -t "$LANDING_IMAGE" -f "$ROOT_DIR/landing-page/Dockerfile" "$ROOT_DIR" >/dev/null
-  docker rm -f "$LANDING_CONTAINER" >/dev/null 2>&1 || true
-  docker run \
-    -d \
-    --name "$LANDING_CONTAINER" \
-    -p "$LANDING_PORT:80" \
-    "$LANDING_IMAGE" >/dev/null
 }
 
 wait_for_model_service() {
@@ -114,11 +76,17 @@ Local environment is ready.
 Landing page:
   http://localhost:${LANDING_PORT}/landing-page/
 
+Admin page:
+  http://localhost:${LANDING_PORT}/landing-page/admin.html
+
 Backend health:
   http://localhost:${BACKEND_PORT}/health
 
 Model service health:
   http://localhost:${MODEL_PORT}/health
+
+Mongo:
+  mongodb://localhost:${MONGO_PORT}
 
 Firefox extension package:
   ${DIST_DIR}/bahn-delay-overlay-firefox.zip
@@ -129,21 +97,22 @@ Install in Firefox:
   3. Select ${ROOT_DIR}/firefox-extension/manifest.json
 
 Useful commands:
-  docker logs ${BACKEND_CONTAINER}
-  docker logs ${MODEL_CONTAINER}
-  docker logs ${LANDING_CONTAINER}
-  docker rm -f ${BACKEND_CONTAINER}
-  docker rm -f ${MODEL_CONTAINER}
-  docker rm -f ${LANDING_CONTAINER}
+  docker compose logs -f model-service
+  docker compose logs -f backend
+  docker compose logs -f landing-page
+  docker compose logs -f mongo
+  docker compose down
+
+First run only, to preload the sample dataset into Mongo (skip this if you
+already fetched real data via the admin page - it would overwrite it):
+  docker compose run --rm mongo-seed
 EOF
 }
 
 package_firefox_extension
-start_model_service
+docker compose up -d --build mongo model-service backend landing-page
 wait_for_model_service
 train_model
-start_backend
-start_landing_page
 wait_for_backend
 wait_for_landing_page
 print_instructions

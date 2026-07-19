@@ -1,0 +1,184 @@
+const urlInput = document.querySelector("#service-url");
+const elements = {
+  accuracy: document.querySelector("#accuracy-metrics"),
+  trainingMetrics: document.querySelector("#training-metrics"),
+  trainingProgress: document.querySelector("#training-progress"),
+  trainingLog: document.querySelector("#training-log"),
+  trainButton: document.querySelector("#train-button"),
+  fetchDays: document.querySelector("#fetch-days"),
+  fetchProgress: document.querySelector("#fetch-progress"),
+  fetchLog: document.querySelector("#fetch-log"),
+  fetchButton: document.querySelector("#fetch-button"),
+  callsTable: document.querySelector("#calls-table")
+};
+
+urlInput.value = localStorage.getItem("modelServiceUrl") || urlInput.value;
+
+document.querySelector("#save-url").addEventListener("click", () => {
+  localStorage.setItem("modelServiceUrl", urlInput.value);
+  refreshAll();
+});
+
+elements.trainButton.addEventListener("click", async () => {
+  await startJob({
+    button: elements.trainButton,
+    startPath: "/train",
+    startBody: "{}",
+    statusPath: "/train/status",
+    progressEl: elements.trainingProgress,
+    logEl: elements.trainingLog,
+    onSettled: refreshAccuracy
+  });
+});
+
+elements.fetchButton.addEventListener("click", async () => {
+  const sinceDays = Number(elements.fetchDays.value) || 90;
+  await startJob({
+    button: elements.fetchButton,
+    startPath: "/data/fetch",
+    startBody: JSON.stringify({ sinceDays }),
+    statusPath: "/data/status",
+    progressEl: elements.fetchProgress,
+    logEl: elements.fetchLog
+  });
+});
+
+function baseUrl() {
+  return urlInput.value.replace(/\/$/, "");
+}
+
+async function fetchJSON(path, options) {
+  const response = await fetch(`${baseUrl()}${path}`, options);
+  if (!response.ok && response.status !== 409) {
+    throw new Error(`${path} failed: ${response.status}`);
+  }
+  return response.json();
+}
+
+async function refreshCalls() {
+  try {
+    const { calls } = await fetchJSON("/calls?limit=100");
+    elements.callsTable.innerHTML = calls
+      .map((call) => {
+        const avgDelay = call.legs?.length
+          ? Math.round(call.legs.reduce((sum, leg) => sum + leg.delayMinutes, 0) / call.legs.length)
+          : "--";
+        const avgCancel = call.legs?.length
+          ? Math.round((call.legs.reduce((sum, leg) => sum + leg.cancellationProbability, 0) / call.legs.length) * 100)
+          : "--";
+        return `<tr>
+          <td>${formatDate(call.predictedAt)}</td>
+          <td>${escapeHTML(call.trainNumber)}</td>
+          <td>${formatDate(call.departureTime)}</td>
+          <td>${call.legs?.length || 0}</td>
+          <td>${avgDelay}</td>
+          <td>${avgCancel}%</td>
+        </tr>`;
+      })
+      .join("");
+  } catch (error) {
+    elements.callsTable.innerHTML = `<tr><td colspan="6" class="error">${escapeHTML(error.message)}</td></tr>`;
+  }
+}
+
+async function refreshAccuracy() {
+  try {
+    const accuracy = await fetchJSON("/accuracy");
+    elements.accuracy.innerHTML = `
+      <div><span>Calls logged</span><strong>${accuracy.totalCalls}</strong></div>
+      <div><span>Legs matched to actuals</span><strong>${accuracy.matchedLegs}</strong></div>
+      <div><span>Delay MAE</span><strong>${accuracy.delayMaeMin ?? "--"} min</strong></div>
+      <div><span>Cancellation accuracy</span><strong>${accuracy.cancellationAccuracy != null ? Math.round(accuracy.cancellationAccuracy * 100) + "%" : "--"}</strong></div>
+    `;
+  } catch (error) {
+    elements.accuracy.innerHTML = `<span class="error">${escapeHTML(error.message)}</span>`;
+  }
+}
+
+// Generic runner for a background job that exposes {state, progress, logs, error}
+// at statusPath, started via a POST to startPath. Used for both /train and /data/fetch.
+async function startJob({ button, startPath, startBody, statusPath, progressEl, logEl, onSettled }) {
+  button.disabled = true;
+  logEl.innerHTML = "";
+  try {
+    await fetchJSON(startPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: startBody });
+    await pollJob({ button, statusPath, progressEl, logEl, onSettled });
+  } catch (error) {
+    renderLog(logEl, [{ time: new Date().toISOString(), message: error.message }]);
+    button.disabled = false;
+  }
+}
+
+async function pollJob({ button, statusPath, progressEl, logEl, onSettled }) {
+  try {
+    const status = await fetchJSON(statusPath);
+    progressEl.value = status.progress || 0;
+    renderLog(logEl, status.logs || []);
+    if (status.state === "running") {
+      setTimeout(() => pollJob({ button, statusPath, progressEl, logEl, onSettled }), 3000);
+    } else {
+      button.disabled = false;
+      if (status.state === "error") {
+        renderLog(logEl, [...(status.logs || []), { time: new Date().toISOString(), message: `error: ${status.error}` }]);
+      }
+      onSettled?.();
+      if (statusPath === "/train/status") {
+        renderTrainingMetrics(status);
+      }
+    }
+  } catch (error) {
+    renderLog(logEl, [{ time: new Date().toISOString(), message: error.message }]);
+    button.disabled = false;
+  }
+}
+
+function renderLog(logEl, logs) {
+  logEl.innerHTML = logs
+    .map((entry) => `<div><time>${formatDate(entry.time)}</time>${escapeHTML(entry.message)}</div>`)
+    .join("");
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+async function pollTrainingStatus() {
+  const status = await fetchJSON("/train/status");
+  elements.trainingProgress.value = status.progress || 0;
+  renderLog(elements.trainingLog, status.logs || []);
+  renderTrainingMetrics(status);
+  if (status.state === "running") {
+    elements.trainButton.disabled = true;
+    setTimeout(pollTrainingStatus, 3000);
+  }
+}
+
+function renderTrainingMetrics(status) {
+  const metrics = status.lastMetrics;
+  elements.trainingMetrics.innerHTML = `
+    <div><span>Last trained</span><strong>${status.lastTrainedAt ? formatDate(status.lastTrainedAt) : "never"}</strong></div>
+    <div><span>Delay MAE (validation)</span><strong>${metrics?.delay_minutes?.mae_min ?? "--"} min</strong></div>
+    <div><span>Cancellation brier</span><strong>${metrics?.cancellation?.brier_score ?? "--"}</strong></div>
+    <div><span>Train rows</span><strong>${metrics?.train_rows ?? "--"}</strong></div>
+  `;
+}
+
+function formatDate(value) {
+  if (!value) return "--";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+}
+
+function escapeHTML(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function refreshAll() {
+  refreshCalls();
+  refreshAccuracy();
+  pollTrainingStatus();
+}
+
+refreshAll();
