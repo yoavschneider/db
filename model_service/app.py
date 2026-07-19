@@ -289,7 +289,9 @@ def _run_fetch(since_days: int) -> None:
                 converted = to_train_stop_events(raw)
                 del raw
                 converted = converted[pd.to_datetime(converted["planned_arrival_time"]) >= cutoff]
-                docs = converted.where(pd.notna(converted), None).to_dict("records")
+                # .where(..., None) on a datetime64 column casts None back to NaT, which
+                # pymongo can't encode; go through object dtype so None actually sticks.
+                docs = converted.astype(object).where(pd.notna(converted), None).to_dict("records")
                 del converted
                 if docs:
                     collection.insert_many(docs)

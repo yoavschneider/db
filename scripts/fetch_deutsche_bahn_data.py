@@ -54,7 +54,7 @@ def to_train_stop_events(raw: pd.DataFrame) -> pd.DataFrame:
 
     out = pd.DataFrame(
         {
-            "service_date": frame["arrival_planned_time"].fillna(frame["departure_planned_time"]).dt.date,
+            "service_date": frame["arrival_planned_time"].fillna(frame["departure_planned_time"]).dt.normalize(),
             "train_id": frame["train_line_ride_id"],
             "train_number": frame["train_number"],
             "train_type": frame["train_type"],
