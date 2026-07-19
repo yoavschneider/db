@@ -10,6 +10,7 @@ from typing import Optional
 
 import lightgbm as lgb
 import pandas as pd
+import pyarrow.parquet as pq
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
@@ -198,20 +199,54 @@ def _months_for_days(since_days: int) -> list[str]:
     return months
 
 
-# ponytail: monthly files are ~600MB each; holding several of them (raw + converted)
-# in memory at once is what OOM-killed the service before. Processing and writing one
-# month at a time bounds peak memory to roughly one month's worth, regardless of sinceDays.
+# ponytail: recent months cover every German station (not just the ~100 biggest,
+# per the dataset's own README), so `pd.read_parquet` on a whole month can still
+# OOM even one month at a time. Reading in row-group-sized batches instead bounds
+# peak memory to ~200k rows regardless of month size. Trade-off: to_train_stop_events's
+# origin-station lookup only sees rows within the current batch, so a ride whose
+# stops straddle a batch boundary can get a slightly wrong origin_station - acceptable
+# for training features, not worth cross-batch bookkeeping here.
 _RAW_PARQUET_COLUMNS = [
     "station_name", "eva", "train_number", "final_destination_station",
     "is_canceled", "train_type", "train_line_ride_id", "train_line_station_num",
     "arrival_planned_time", "arrival_change_time", "departure_planned_time", "departure_change_time",
 ]
+_BATCH_SIZE = 200_000
+_LOG_EVERY_ROWS = 1_000_000
+_HF_RESOLVE_URL = "https://huggingface.co/datasets/{repo}/resolve/main/{filename}"
+
+
+def _download_month(month: str, dest_dir: str, on_progress) -> Optional[str]:
+    """Stream one month's parquet to disk, reporting progress every ~10%.
+    Returns None if the month isn't published yet (404)."""
+    import requests
+
+    os.makedirs(dest_dir, exist_ok=True)
+    filename = f"monthly_processed_data/data-{month}.parquet"
+    url = _HF_RESOLVE_URL.format(repo=HF_REPO, filename=filename)
+    dest_path = os.path.join(dest_dir, f"data-{month}.parquet")
+
+    with requests.get(url, stream=True, timeout=30) as response:
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        total = int(response.headers.get("content-length", 0))
+        downloaded = 0
+        last_logged_pct = -10
+        with open(dest_path, "wb") as file:
+            for chunk in response.iter_content(chunk_size=8 * 1024 * 1024):
+                file.write(chunk)
+                downloaded += len(chunk)
+                if not total:
+                    continue
+                pct = int(downloaded / total * 100)
+                if pct - last_logged_pct >= 10:
+                    on_progress(downloaded, total)
+                    last_logged_pct = pct
+    return dest_path
 
 
 def _run_fetch(since_days: int) -> None:
-    from huggingface_hub import hf_hub_download
-    from huggingface_hub.utils import EntryNotFoundError
-
     try:
         fetch_status.update(state="running", progress=0, error=None, logs=[], rows=None)
         months = _months_for_days(since_days)
@@ -229,14 +264,14 @@ def _run_fetch(since_days: int) -> None:
 
         for month in months:
             _log(fetch_status, round(step / total_steps * 95), f"downloading {month}")
-            try:
-                path = hf_hub_download(
-                    repo_id=HF_REPO,
-                    repo_type="dataset",
-                    filename=f"monthly_processed_data/data-{month}.parquet",
-                    local_dir="tmp/deutsche-bahn-data",
-                )
-            except EntryNotFoundError:
+
+            def _log_download_progress(downloaded: int, total: int, month=month) -> None:
+                mb_done, mb_total = downloaded / 1_000_000, total / 1_000_000
+                pct = round(downloaded / total * 100)
+                _log(fetch_status, round(step / total_steps * 95), f"downloading {month}: {mb_done:.0f}/{mb_total:.0f} MB ({pct}%)")
+
+            path = _download_month(month, "tmp/deutsche-bahn-data", _log_download_progress)
+            if path is None:
                 # the current month's file isn't published until the month ends
                 step += 2
                 _log(fetch_status, round(step / total_steps * 95), f"skipping {month}: not published yet")
@@ -244,22 +279,33 @@ def _run_fetch(since_days: int) -> None:
             step += 1
 
             _log(fetch_status, round(step / total_steps * 95), f"converting {month}")
-            raw = pd.read_parquet(path, columns=_RAW_PARQUET_COLUMNS)
-            converted = to_train_stop_events(raw)
-            del raw
-            converted = converted[pd.to_datetime(converted["planned_arrival_time"]) >= cutoff]
-            docs = converted.where(pd.notna(converted), None).to_dict("records")
-            del converted
+            month_rows = 0
+            rows_since_log = 0
+            parquet_file = pq.ParquetFile(path)
+            for batch in parquet_file.iter_batches(columns=_RAW_PARQUET_COLUMNS, batch_size=_BATCH_SIZE):
+                raw = batch.to_pandas()
+                if raw.empty:
+                    continue
+                converted = to_train_stop_events(raw)
+                del raw
+                converted = converted[pd.to_datetime(converted["planned_arrival_time"]) >= cutoff]
+                docs = converted.where(pd.notna(converted), None).to_dict("records")
+                del converted
+                if docs:
+                    collection.insert_many(docs)
+                month_rows += len(docs)
+                rows_since_log += len(docs)
+                if rows_since_log >= _LOG_EVERY_ROWS:
+                    _log(fetch_status, round(step / total_steps * 95), f"{month}: {month_rows} rows so far")
+                    rows_since_log = 0
             step += 1
 
-            if docs:
-                collection.insert_many(docs)
-            total_rows += len(docs)
+            total_rows += month_rows
             try:
                 os.remove(path)  # free disk before the next ~600MB month downloads
             except OSError:
                 pass
-            _log(fetch_status, round(step / total_steps * 95), f"loaded {len(docs)} rows from {month}")
+            _log(fetch_status, round(step / total_steps * 95), f"loaded {month_rows} rows from {month}")
 
         if total_rows == 0:
             raise RuntimeError(f"None of the requested months ({', '.join(months)}) had data after filtering")

@@ -150,6 +150,19 @@ async function pollTrainingStatus() {
   }
 }
 
+// Mirrors pollTrainingStatus - shows/resumes a fetch job that's already running
+// (e.g. started before a page reload) instead of leaving the log blank until the
+// button is clicked again.
+async function pollFetchStatus() {
+  const status = await fetchJSON("/data/status");
+  elements.fetchProgress.value = status.progress || 0;
+  renderLog(elements.fetchLog, status.logs || []);
+  if (status.state === "running") {
+    elements.fetchButton.disabled = true;
+    setTimeout(pollFetchStatus, 3000);
+  }
+}
+
 function renderTrainingMetrics(status) {
   const metrics = status.lastMetrics;
   elements.trainingMetrics.innerHTML = `
@@ -179,6 +192,7 @@ function refreshAll() {
   refreshCalls();
   refreshAccuracy();
   pollTrainingStatus();
+  pollFetchStatus();
 }
 
 refreshAll();
