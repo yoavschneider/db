@@ -198,6 +198,7 @@
         continue;
       }
 
+      timeTarget.dataset.delayOverlayAnnotated = "true";
       const noDataHint = Array.isArray(legDelays) && legDelays.length > 0 ? copy.noData : hint;
       const hintTarget = document.createElement("span");
       hintTarget.className = "bahn-delay-overlay__time-hint bahn-delay-overlay__time-hint--delayed";
@@ -231,7 +232,7 @@
   }
 
   function applyEstimateToTrain(trainNumber, estimate) {
-    const trainScopes = Array.from(document.querySelectorAll(CARD_SELECTOR))
+    const matchingScopes = Array.from(document.querySelectorAll(CARD_SELECTOR))
       .filter((node) => {
         if (!(node instanceof HTMLElement)) {
           return false;
@@ -240,6 +241,13 @@
         const trainNumbers = trainNumbersIn(normalize(node.innerText));
         return trainNumbers.length === 1 && trainNumbers[0] === trainNumber;
       });
+
+    // bahn.de nests many wrapper elements around the same row, so several ancestors
+    // can all match; without this, attachHints runs once per nesting level and the
+    // "no data" markers pile up on every scan tick.
+    const trainScopes = matchingScopes.filter(
+      (node) => !matchingScopes.some((ancestor) => ancestor !== node && ancestor.contains(node))
+    );
 
     for (const scope of trainScopes) {
       attachHints(
