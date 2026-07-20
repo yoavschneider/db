@@ -7,9 +7,13 @@ and there is no risk of using future information to predict the past.
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Callable, Optional
+
 import pandas as pd
 import holidays
 from pymongo import MongoClient
+from pymongoarrow.api import Schema, find_pandas_all
 
 DE_HOLIDAYS = holidays.Germany()
 
@@ -33,16 +37,58 @@ _WINDOWS = [("7d", pd.Timedelta(days=7)), ("30d", pd.Timedelta(days=30)), ("90d"
 _GROUP_SPECS = [("train_number", "train"), ("route_key", "route"), ("station_key", "station")]
 
 
+_TRAINING_FIELDS = [
+    "train_number", "train_type", "origin_station", "destination_station",
+    "station_id", "station_name", "stop_sequence",
+    "planned_arrival_time", "actual_arrival_time", "planned_departure_time", "cancelled",
+]
+
+
+_TRAINING_SCHEMA = Schema(
+    {
+        "train_number": str,
+        "train_type": str,
+        "origin_station": str,
+        "destination_station": str,
+        "station_id": str,
+        "station_name": str,
+        "stop_sequence": int,
+        "planned_arrival_time": datetime,
+        "actual_arrival_time": datetime,
+        "planned_departure_time": datetime,
+        "cancelled": int,
+    }
+)
+
+
 def load_history_raw(mongo_uri: str, mongo_database: str) -> pd.DataFrame:
     """train_stop_events rows from Mongo. Raises if Mongo is unreachable or empty -
     real data must be fetched (admin page's "Fetch data", or scripts/fetch_deutsche_bahn_data.py
-    + scripts/import_mongo.py) before this will return anything."""
+    + scripts/import_mongo.py) before this will return anything.
+
+    Uses pymongoarrow's bulk BSON->Arrow->pandas conversion instead of pymongo's
+    plain find() + list(docs) + pd.DataFrame(docs): building one Python dict per row
+    (the plain approach) is fine for thousands of rows but becomes the dominant cost
+    at multi-million-row scale (tens of minutes just constructing Python objects,
+    observed directly on a 31.7M-row local training run). allow_invalid=True nulls
+    out any field that doesn't match _TRAINING_SCHEMA's type instead of raising, so a
+    stray malformed doc (e.g. a dev fixture using string-typed fields) degrades to a
+    missing value rather than failing the whole load - canonicalize() already treats
+    every one of these fields as nullable.
+    """
     client = MongoClient(mongo_uri, serverSelectionTimeoutMS=2000)
     client.admin.command("ping")
-    docs = list(client[mongo_database]["train_stop_events"].find({}, {"_id": 0}))
-    if not docs:
+    projection = {field: 1 for field in _TRAINING_FIELDS}
+    frame = find_pandas_all(
+        client[mongo_database]["train_stop_events"],
+        {},
+        schema=_TRAINING_SCHEMA,
+        projection=projection,
+        allow_invalid=True,
+    )
+    if frame.empty:
         raise RuntimeError("train_stop_events is empty; fetch real data first")
-    return pd.DataFrame(docs)
+    return frame
 
 
 def load_history(mongo_uri: str, mongo_database: str) -> pd.DataFrame:
@@ -66,13 +112,17 @@ def canonicalize(df: pd.DataFrame) -> pd.DataFrame:
     # .astype(str) on an object-dtype column leaves None/NaN entries as float NaN
     # instead of stringifying them, which later breaks sorted() in build_category_maps
     # ("'<' not supported between instances of 'float' and 'str'"); fillna first.
-    frame["train_number"] = frame["train_number"].fillna("unknown").astype(str)
-    frame["train_type"] = frame["train_type"].fillna("unknown").astype(str)
+    # category dtype (not object/str) before the groupby+rolling passes below: grouping by
+    # int category codes instead of full Python string objects is both much lighter in
+    # memory (millions of rows sharing a small set of interned categories) and faster to group.
+    frame["train_number"] = frame["train_number"].fillna("unknown").astype(str).astype("category")
+    frame["train_type"] = frame["train_type"].fillna("unknown").astype(str).astype("category")
     frame["route_key"] = (
-        frame["origin_station"].fillna("unknown").astype(str) + " -> " + frame["destination_station"].fillna("unknown").astype(str)
+        (frame["origin_station"].fillna("unknown").astype(str) + " -> " + frame["destination_station"].fillna("unknown").astype(str))
+        .astype("category")
     )
     station_id = frame["station_id"] if "station_id" in frame.columns else frame["station_name"]
-    frame["station_key"] = station_id.fillna(frame["station_name"]).fillna("unknown").astype(str)
+    frame["station_key"] = station_id.fillna(frame["station_name"]).fillna("unknown").astype(str).astype("category")
     frame["stop_sequence"] = pd.to_numeric(frame.get("stop_sequence"), errors="coerce").fillna(0).astype(int)
 
     return frame.dropna(subset=["event_time"]).sort_values("event_time").reset_index(drop=True)
@@ -124,7 +174,22 @@ def add_schedule_features(frame: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([frame, scalar], axis=1)
 
 
-def _assign_rolling(indexed: pd.DataFrame, grouped, roll_result: pd.Series, row_ids: pd.Series) -> pd.Series:
+def _ordered_row_ids(indexed: pd.DataFrame, col: str) -> pd.Series:
+    """Row ids in the same (group, then original-within-group order) sequence that
+    indexed.groupby(col).rolling(...) produces internally.
+
+    groupby(sort=True) (the default) is a stable sort: groups come out in ascending
+    key order, and rows within a group keep their original relative order. A plain
+    stable sort by col alone reproduces that exact sequence without pandas' groupby
+    ever running a Python-level callback per group - critical at multi-million-row
+    scale, where a groupby().apply(lambda s: s) identity pass-through (the previous
+    approach here) took minutes-to-hours purely from per-group Python call overhead,
+    not from any real computation.
+    """
+    return indexed.sort_values(col, kind="stable")["_row_id"]
+
+
+def _assign_rolling(indexed: pd.DataFrame, roll_result: pd.Series, ordered_ids: pd.Series) -> pd.Series:
     """Align a groupby().rolling() result back onto indexed's row order.
 
     event_time (the rolling index) commonly has duplicates (many trains scheduled at
@@ -133,33 +198,98 @@ def _assign_rolling(indexed: pd.DataFrame, grouped, roll_result: pd.Series, row_
     instead of the timestamp.
     """
     values = roll_result.reset_index(level=0, drop=True)
-    ordered_ids = grouped[row_ids.name].apply(lambda s: s).reset_index(level=0, drop=True)
-    return pd.Series(values.values, index=ordered_ids.values).reindex(indexed[row_ids.name]).values
+    return pd.Series(values.values, index=ordered_ids.values).reindex(indexed["_row_id"]).values
 
 
-def add_rolling_history_features(frame: pd.DataFrame) -> pd.DataFrame:
+def add_rolling_history_features(frame: pd.DataFrame, on_progress: Optional[Callable[[str], None]] = None) -> pd.DataFrame:
     """Rolling per-group delay stats using only rows strictly before each row's event_time."""
+
+    def report(message: str) -> None:
+        if on_progress:
+            on_progress(message)
+
     indexed = frame.reset_index(drop=True)
     indexed["_row_id"] = indexed.index
     indexed = indexed.set_index("event_time")
+    # One ordered-row-id lookup per group column, reused across all windows/labels for
+    # that column instead of recomputed per (window, column) pair.
+    ordered_ids_by_col = {col: _ordered_row_ids(indexed, col) for col, _ in _GROUP_SPECS}
     for label, offset in _WINDOWS:
         for col, prefix in _GROUP_SPECS:
             grouped = indexed.groupby(col)
             roll = grouped["arrival_delay_min"].rolling(offset, min_periods=1, closed="left")
-            indexed[f"{prefix}_delay_mean_{label}"] = _assign_rolling(indexed, grouped, roll.mean(), indexed["_row_id"])
+            indexed[f"{prefix}_delay_mean_{label}"] = _assign_rolling(indexed, roll.mean(), ordered_ids_by_col[col])
             if label == "30d":
-                indexed[f"{prefix}_delay_std_{label}"] = _assign_rolling(indexed, grouped, roll.std(), indexed["_row_id"])
+                indexed[f"{prefix}_delay_std_{label}"] = _assign_rolling(indexed, roll.std(), ordered_ids_by_col[col])
+        report(f"rolling history features: {label} window done")
     cancel_grouped = indexed.groupby("route_key")
     cancel_roll = cancel_grouped["cancelled"].rolling("30D", min_periods=1, closed="left")
-    indexed["route_cancel_rate_30d"] = _assign_rolling(indexed, cancel_grouped, cancel_roll.mean(), indexed["_row_id"])
+    indexed["route_cancel_rate_30d"] = _assign_rolling(indexed, cancel_roll.mean(), ordered_ids_by_col["route_key"])
     return indexed.reset_index().drop(columns="_row_id")
 
 
-def build_training_table(raw: pd.DataFrame) -> pd.DataFrame:
-    frame = canonicalize(raw)
-    frame = add_rolling_history_features(frame)
-    frame = add_schedule_features(frame)
-    return frame
+def query_recent_history(
+    mongo_uri: str,
+    mongo_database: str,
+    event_time: pd.Timestamp,
+    train_number: str,
+    origin_station: str,
+    destination_station: str,
+    station_key: str,
+) -> pd.DataFrame:
+    """The narrow slice of train_stop_events snapshot_features actually needs for one
+    prediction: rows in the widest (90d) window before event_time that share this
+    train/route/station. Queried fresh from Mongo per request instead of scanning a
+    fully-loaded, memory-heavy in-process history frame - serving shouldn't have to
+    pay for the whole dataset training needs."""
+    window_start = (event_time - _WINDOWS[-1][1]).to_pydatetime()
+    cutoff = event_time.to_pydatetime()
+    time_filter = {
+        "$or": [
+            {"planned_arrival_time": {"$gte": window_start, "$lt": cutoff}},
+            {"planned_departure_time": {"$gte": window_start, "$lt": cutoff}},
+        ]
+    }
+    identity_filter = {
+        "$or": [
+            {"train_number": train_number},
+            {"origin_station": origin_station, "destination_station": destination_station},
+            {"station_id": station_key},
+            {"station_name": station_key},
+        ]
+    }
+    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=2000)
+    projection = {"_id": 0, **{field: 1 for field in _TRAINING_FIELDS}}
+    docs = list(
+        client[mongo_database]["train_stop_events"].find({"$and": [time_filter, identity_filter]}, projection)
+    )
+    return canonicalize(pd.DataFrame(docs, columns=_TRAINING_FIELDS))
+
+
+def query_arrival_window(
+    mongo_uri: str,
+    mongo_database: str,
+    departure_time: pd.Timestamp,
+    train_number: str,
+    station_name: str,
+    spread: pd.Timedelta = pd.Timedelta(hours=6),
+) -> pd.DataFrame:
+    """The +-spread slice of train_stop_events /accuracy needs to find the actual
+    outcome for one logged prediction, queried directly instead of scanning a
+    fully-loaded history frame."""
+    window_start = (departure_time - spread).to_pydatetime()
+    window_end = (departure_time + spread).to_pydatetime()
+    time_filter = {
+        "$or": [
+            {"planned_arrival_time": {"$gte": window_start, "$lte": window_end}},
+            {"planned_departure_time": {"$gte": window_start, "$lte": window_end}},
+        ]
+    }
+    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=2000)
+    projection = {"_id": 0, **{field: 1 for field in _TRAINING_FIELDS}}
+    query = {"$and": [time_filter, {"train_number": train_number, "station_name": station_name}]}
+    docs = list(client[mongo_database]["train_stop_events"].find(query, projection))
+    return canonicalize(pd.DataFrame(docs, columns=_TRAINING_FIELDS))
 
 
 def snapshot_features(

@@ -36,6 +36,8 @@ services:
       MONGO_DATABASE: db_risk_factor
     ports:
       - "${MODEL_SERVICE_PORT:-8090}:8090"
+    volumes:
+      - model_data:/app/model_service/models
     depends_on:
       mongo:
         condition: service_healthy
@@ -65,3 +67,4 @@ services:
 
 volumes:
   mongo_data:
+  model_data:

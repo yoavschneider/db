@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 
 	"bahn-delay-overlay/backend/internal/delay"
@@ -50,6 +51,7 @@ func (h *Handler) handleEstimate(w http.ResponseWriter, r *http.Request) {
 
 	estimate, err := h.delayService.Estimate(req)
 	if err != nil {
+		log.Printf("estimate failed for train %s: %v", req.TrainNumber, err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}

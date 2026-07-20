@@ -9,7 +9,8 @@ const elements = {
   fetchProgress: document.querySelector("#fetch-progress"),
   fetchLog: document.querySelector("#fetch-log"),
   fetchButton: document.querySelector("#fetch-button"),
-  callsTable: document.querySelector("#calls-table")
+  callsTable: document.querySelector("#calls-table"),
+  riskLinesTable: document.querySelector("#risk-lines-table")
 };
 
 urlInput.value = localStorage.getItem("modelServiceUrl") || urlInput.value;
@@ -78,6 +79,26 @@ async function refreshCalls() {
       .join("");
   } catch (error) {
     elements.callsTable.innerHTML = `<tr><td colspan="6" class="error">${escapeHTML(error.message)}</td></tr>`;
+  }
+}
+
+async function refreshRiskLines() {
+  try {
+    const { lines } = await fetchJSON("/risk/lines?limit=10");
+    elements.riskLinesTable.innerHTML = lines.length
+      ? lines
+          .map(
+            (line) => `<tr>
+              <td>${escapeHTML(line.route)}</td>
+              <td>${line.events}</td>
+              <td>${line.avgDelayMin ?? "--"}</td>
+              <td>${line.cancelRate != null ? Math.round(line.cancelRate * 100) : "--"}%</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4">No historical data yet.</td></tr>`;
+  } catch (error) {
+    elements.riskLinesTable.innerHTML = `<tr><td colspan="4" class="error">${escapeHTML(error.message)}</td></tr>`;
   }
 }
 
@@ -167,7 +188,7 @@ function renderTrainingMetrics(status) {
   const metrics = status.lastMetrics;
   elements.trainingMetrics.innerHTML = `
     <div><span>Last trained</span><strong>${status.lastTrainedAt ? formatDate(status.lastTrainedAt) : "never"}</strong></div>
-    <div><span>Delay MAE (validation)</span><strong>${metrics?.delay_minutes?.mae_min ?? "--"} min</strong></div>
+    <div><span>Delay MAE (validation)</span><strong>${metrics?.delay_minutes?.mae_min ?? "--"} min <small>(mean abs delay: ${metrics?.delay_minutes?.mean_abs_delay_min ?? "--"} min)</small></strong></div>
     <div><span>Cancellation brier</span><strong>${metrics?.cancellation?.brier_score ?? "--"}</strong></div>
     <div><span>Train rows</span><strong>${metrics?.train_rows ?? "--"}</strong></div>
   `;
@@ -190,6 +211,7 @@ function escapeHTML(value) {
 
 function refreshAll() {
   refreshCalls();
+  refreshRiskLines();
   refreshAccuracy();
   pollTrainingStatus();
   pollFetchStatus();

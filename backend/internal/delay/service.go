@@ -35,13 +35,13 @@ type predictRequest struct {
 }
 
 type predictLegEstimate struct {
-	From                    string  `json:"from"`
-	To                      string  `json:"to"`
-	DelayMinutes            int     `json:"delayMinutes"`
-	DelayMinutesLow         int     `json:"delayMinutesLow"`
-	DelayMinutesHigh        int     `json:"delayMinutesHigh"`
-	CancellationProbability float64 `json:"cancellationProbability"`
-	Explanation             string  `json:"explanation"`
+	From                    string   `json:"from"`
+	To                      string   `json:"to"`
+	DelayMinutes            *int     `json:"delayMinutes"`
+	DelayMinutesLow         *int     `json:"delayMinutesLow"`
+	DelayMinutesHigh        *int     `json:"delayMinutesHigh"`
+	CancellationProbability *float64 `json:"cancellationProbability"`
+	Explanation             string   `json:"explanation"`
 }
 
 type predictResponse struct {
@@ -92,10 +92,18 @@ func toEstimateResponse(trainNumber string, parsed predictResponse) model.Estima
 	legEstimates := make([]model.JourneyLegEstimate, 0, len(parsed.Legs))
 	totalDelay := 0
 	survivalProbability := 1.0
+	haveDelay := false
+	haveCancellation := false
 
 	for _, leg := range parsed.Legs {
-		totalDelay += leg.DelayMinutes
-		survivalProbability *= 1 - leg.CancellationProbability
+		if leg.DelayMinutes != nil {
+			totalDelay += *leg.DelayMinutes
+			haveDelay = true
+		}
+		if leg.CancellationProbability != nil {
+			survivalProbability *= 1 - *leg.CancellationProbability
+			haveCancellation = true
+		}
 
 		legEstimates = append(legEstimates, model.JourneyLegEstimate{
 			From:                      leg.From,
@@ -108,10 +116,16 @@ func toEstimateResponse(trainNumber string, parsed predictResponse) model.Estima
 		})
 	}
 
-	return model.EstimateResponse{
-		TrainNumber:                  trainNumber,
-		TotalEstimatedDelayMinutes:   totalDelay,
-		TotalCancellationProbability: 1 - survivalProbability,
-		Legs:                         legEstimates,
+	response := model.EstimateResponse{
+		TrainNumber: trainNumber,
+		Legs:        legEstimates,
 	}
+	if haveDelay {
+		response.TotalEstimatedDelayMinutes = &totalDelay
+	}
+	if haveCancellation {
+		totalCancellation := 1 - survivalProbability
+		response.TotalCancellationProbability = &totalCancellation
+	}
+	return response
 }

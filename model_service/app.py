@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pymongo import MongoClient
 from pymongo.errors import BulkWriteError
 
-from model_service.features import FEATURE_COLUMNS, load_history, snapshot_features
+from model_service.features import FEATURE_COLUMNS, query_arrival_window, query_recent_history, snapshot_features
 from model_service.train import train_models
 from scripts.fetch_deutsche_bahn_data import HF_REPO, to_train_stop_events
 
@@ -69,10 +69,10 @@ class LegEstimate(BaseModel):
 
     from_: str = Field(alias="from")
     to: str
-    delayMinutes: int
-    delayMinutesLow: int
-    delayMinutesHigh: int
-    cancellationProbability: float
+    delayMinutes: Optional[int] = None
+    delayMinutesLow: Optional[int] = None
+    delayMinutesHigh: Optional[int] = None
+    cancellationProbability: Optional[float] = None
     explanation: str
 
 
@@ -85,23 +85,21 @@ class TrainRequest(BaseModel):
 
 
 class ModelState:
+    # ponytail: no in-process history frame anymore. Training loads its own copy
+    # (train.py calls load_history_raw directly) and serving queries Mongo per
+    # request for just the rows a prediction needs (features.query_recent_history) -
+    # neither needs the whole multi-GB dataset resident for the life of the process.
     def __init__(self) -> None:
-        self.history: Optional[pd.DataFrame] = None
         self.delay_booster: Optional[lgb.Booster] = None
         self.cancel_booster: Optional[lgb.Booster] = None
         self.category_maps: dict = {}
 
     @property
     def ready(self) -> bool:
-        return self.delay_booster is not None and self.cancel_booster is not None and self.history is not None
+        return self.delay_booster is not None and self.cancel_booster is not None
 
     def load(self, model_dir: str) -> None:
         model_path = Path(model_dir)
-        try:
-            self.history = load_history(MONGO_URI, MONGO_DATABASE)
-        except Exception as error:  # noqa: BLE001 - no real data fetched yet is a normal cold-start state
-            logger.warning("No history loaded: %s", error)
-            self.history = None
         delay_model_path = model_path / "delay_minutes_model.txt"
         cancel_model_path = model_path / "cancellation_model.txt"
         category_maps_path = model_path / "category_maps.json"
@@ -279,47 +277,49 @@ def _run_fetch(since_days: int) -> None:
                 continue
             step += 1
 
-            _log(fetch_status, round(step / total_steps * 95), f"converting {month}")
-            month_rows = 0
-            rows_since_log = 0
-            parquet_file = pq.ParquetFile(path)
-            for batch in parquet_file.iter_batches(columns=_RAW_PARQUET_COLUMNS, batch_size=_BATCH_SIZE):
-                raw = batch.to_pandas()
-                if raw.empty:
-                    continue
-                converted = to_train_stop_events(raw)
-                del raw
-                converted = converted[pd.to_datetime(converted["planned_arrival_time"]) >= cutoff]
-                # the source data has multiple realtime snapshots per (date, train, station,
-                # stop); train_stop_events has a unique index on that key, so keep only the
-                # latest snapshot per key to satisfy it.
-                converted = converted.drop_duplicates(
-                    subset=["service_date", "train_id", "station_id", "stop_sequence"], keep="last"
-                )
-                # .where(..., None) on a datetime64 column casts None back to NaT, which
-                # pymongo can't encode; go through object dtype so None actually sticks.
-                docs = converted.astype(object).where(pd.notna(converted), None).to_dict("records")
-                del converted
-                if docs:
-                    try:
-                        collection.insert_many(docs, ordered=False)
-                    except BulkWriteError as error:
-                        write_errors = error.details.get("writeErrors", [])
-                        if any(e["code"] != 11000 for e in write_errors):
-                            raise
-                        _log(fetch_status, round(step / total_steps * 95), f"{month}: skipped {len(write_errors)} duplicate rows")
-                month_rows += len(docs)
-                rows_since_log += len(docs)
-                if rows_since_log >= _LOG_EVERY_ROWS:
-                    _log(fetch_status, round(step / total_steps * 95), f"{month}: {month_rows} rows so far")
-                    rows_since_log = 0
+            try:
+                _log(fetch_status, round(step / total_steps * 95), f"converting {month}")
+                month_rows = 0
+                rows_since_log = 0
+                parquet_file = pq.ParquetFile(path)
+                for batch in parquet_file.iter_batches(columns=_RAW_PARQUET_COLUMNS, batch_size=_BATCH_SIZE):
+                    raw = batch.to_pandas()
+                    if raw.empty:
+                        continue
+                    converted = to_train_stop_events(raw)
+                    del raw
+                    converted = converted[pd.to_datetime(converted["planned_arrival_time"]) >= cutoff]
+                    # the source data has multiple realtime snapshots per (date, train, station,
+                    # stop); train_stop_events has a unique index on that key, so keep only the
+                    # latest snapshot per key to satisfy it.
+                    converted = converted.drop_duplicates(
+                        subset=["service_date", "train_id", "station_id", "stop_sequence"], keep="last"
+                    )
+                    # .where(..., None) on a datetime64 column casts None back to NaT, which
+                    # pymongo can't encode; go through object dtype so None actually sticks.
+                    docs = converted.astype(object).where(pd.notna(converted), None).to_dict("records")
+                    del converted
+                    if docs:
+                        try:
+                            collection.insert_many(docs, ordered=False)
+                        except BulkWriteError as error:
+                            write_errors = error.details.get("writeErrors", [])
+                            if any(e["code"] != 11000 for e in write_errors):
+                                raise
+                            _log(fetch_status, round(step / total_steps * 95), f"{month}: skipped {len(write_errors)} duplicate rows")
+                    month_rows += len(docs)
+                    rows_since_log += len(docs)
+                    if rows_since_log >= _LOG_EVERY_ROWS:
+                        _log(fetch_status, round(step / total_steps * 95), f"{month}: {month_rows} rows so far")
+                        rows_since_log = 0
+            finally:
+                try:
+                    os.remove(path)  # free disk before the next ~600MB month downloads, even on error
+                except OSError:
+                    pass
             step += 1
 
             total_rows += month_rows
-            try:
-                os.remove(path)  # free disk before the next ~600MB month downloads
-            except OSError:
-                pass
             _log(fetch_status, round(step / total_steps * 95), f"loaded {month_rows} rows from {month}")
 
         if total_rows == 0:
@@ -361,10 +361,69 @@ def list_calls(limit: int = 100) -> dict:
     return {"calls": docs}
 
 
+@app.get("/risk/lines")
+def risk_lines(limit: int = 10, min_events: int = 5) -> dict:
+    """Highest-risk routes ranked by real historical delay/cancellation, from
+    train_stop_events (not from logged prediction calls).
+
+    Runs as a Mongo aggregation pipeline instead of loading the collection into a
+    pandas frame - this only ever needs the grouped-and-sorted result, so there's
+    no reason to pull millions of rows into the app's memory to compute it."""
+    try:
+        client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
+        # $toDate/$toInt tolerate both the real fetch pipeline's native BSON
+        # dates/ints and a seed fixture's string-typed fields for the same columns.
+        pipeline = [
+            {
+                "$addFields": {
+                    "route_key": {"$concat": ["$origin_station", " -> ", "$destination_station"]},
+                    "cancelled_num": {"$convert": {"input": "$cancelled", "to": "int", "onError": 0, "onNull": 0}},
+                    "delay_min": {
+                        "$divide": [
+                            {
+                                "$subtract": [
+                                    {"$convert": {"input": "$actual_arrival_time", "to": "date", "onError": None, "onNull": None}},
+                                    {"$convert": {"input": "$planned_arrival_time", "to": "date", "onError": None, "onNull": None}},
+                                ]
+                            },
+                            60000,
+                        ]
+                    },
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$route_key",
+                    "events": {"$sum": 1},
+                    "avgDelayMin": {"$avg": {"$cond": [{"$eq": ["$cancelled_num", 1]}, None, "$delay_min"]}},
+                    "cancelRate": {"$avg": "$cancelled_num"},
+                }
+            },
+            {"$match": {"events": {"$gte": min_events}}},
+            {"$sort": {"avgDelayMin": -1}},
+            {"$limit": limit},
+        ]
+        rows = list(client[MONGO_DATABASE]["train_stop_events"].aggregate(pipeline))
+    except Exception as error:  # noqa: BLE001 - no real data fetched yet is a normal cold-start state
+        logger.warning("risk/lines aggregation failed: %s", error)
+        return {"lines": []}
+
+    lines = [
+        {
+            "route": row["_id"],
+            "events": row["events"],
+            "avgDelayMin": round(row["avgDelayMin"], 1) if row.get("avgDelayMin") is not None else None,
+            "cancelRate": round(row["cancelRate"], 4) if row.get("cancelRate") is not None else None,
+        }
+        for row in rows
+    ]
+    return {"lines": lines}
+
+
 @app.get("/accuracy")
 def accuracy() -> dict:
     collection = predictions_collection()
-    if collection is None or state.history is None:
+    if collection is None:
         return {"matchedLegs": 0, "totalCalls": 0}
 
     docs = list(collection.find())
@@ -374,14 +433,10 @@ def accuracy() -> dict:
 
     for doc in docs:
         departure_time = pd.Timestamp(doc["departureTime"])
-        window = state.history[
-            (state.history["event_time"] >= departure_time - pd.Timedelta(hours=6))
-            & (state.history["event_time"] <= departure_time + pd.Timedelta(hours=6))
-        ]
         for leg in doc.get("legs", []):
-            candidates = window[
-                (window["train_number"] == str(doc["trainNumber"])) & (window["station_name"] == leg["to"])
-            ]
+            candidates = query_arrival_window(
+                MONGO_URI, MONGO_DATABASE, departure_time, str(doc["trainNumber"]), leg["to"]
+            )
             if candidates.empty:
                 continue
             actual = candidates.iloc[(candidates["event_time"] - departure_time).abs().argsort().iloc[0]]
@@ -410,14 +465,19 @@ def predict(req: PredictRequest) -> PredictResponse:
         raise HTTPException(status_code=503, detail="Model not trained yet. Call /train first.")
 
     event_time = pd.Timestamp(req.departureTime) if req.departureTime else pd.Timestamp.now()
+    if event_time.tzinfo is not None:
+        event_time = event_time.tz_convert("UTC").tz_localize(None)
     origin = req.legs[0].from_ if req.legs else ""
     destination = req.legs[-1].to if req.legs else ""
     route_key = f"{origin} -> {destination}"
 
     legs = []
     for leg in req.legs:
+        recent_history = query_recent_history(
+            MONGO_URI, MONGO_DATABASE, event_time, req.trainNumber, origin, destination, leg.to
+        )
         features = snapshot_features(
-            state.history,
+            recent_history,
             event_time=event_time,
             train_number=req.trainNumber,
             train_type=req.trainType or "unknown",
@@ -461,7 +521,22 @@ def log_prediction(req: PredictRequest, event_time: pd.Timestamp, response: Pred
         logger.warning("Failed to log prediction to Mongo: %s", error)
 
 
+def has_real_history(features: dict) -> bool:
+    return any(
+        features.get(f"{prefix}_delay_mean_{label}") is not None
+        for prefix in ("train", "route", "station")
+        for label in ("7d", "30d", "90d")
+    )
+
+
 def estimate_leg(leg: Leg, features: dict) -> LegEstimate:
+    if not has_real_history(features):
+        return LegEstimate(
+            from_=leg.from_,
+            to=leg.to,
+            explanation="no recent history for this train/route/station; not enough data for a real estimate",
+        )
+
     row = encode_row(features)
     delay_point = max(float(state.delay_booster.predict(row)[0]), 0.0)
     cancellation_probability = float(state.cancel_booster.predict(row)[0])

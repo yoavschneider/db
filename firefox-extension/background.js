@@ -15,11 +15,14 @@ browser.runtime.onMessage.addListener(async (message) => {
     });
 
     if (!response.ok) {
-      return { ok: false, error: "Backend returned " + response.status };
+      const error = "Backend returned " + response.status;
+      console.error("[bahn-delay-overlay]", error);
+      return { ok: false, error };
     }
 
     return { ok: true, estimate: await response.json() };
   } catch (error) {
+    console.error("[bahn-delay-overlay] Could not reach the local backend:", error);
     return {
       ok: false,
       error: "Could not reach the local backend: " + error.message

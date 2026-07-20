@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import shutil
 from pathlib import Path
 
 import pandas as pd
@@ -81,18 +82,24 @@ def main() -> None:
     parser.add_argument("--months", nargs="*", help="e.g. 2024-07 2024-08. Omit for all available months.")
     parser.add_argument("--output", default=str(ROOT_DIR / "data/real/train_stop_events.csv"))
     parser.add_argument("--cache-dir", default=str(ROOT_DIR / "tmp/deutsche-bahn-data"))
+    parser.add_argument("--keep-cache", action="store_true", help="keep downloaded parquet files instead of deleting them after conversion")
     args = parser.parse_args()
 
-    parquet_files = download_months(args.months, Path(args.cache_dir))
-    if not parquet_files:
-        raise SystemExit("No parquet files downloaded; check --months values.")
+    cache_dir = Path(args.cache_dir)
+    try:
+        parquet_files = download_months(args.months, cache_dir)
+        if not parquet_files:
+            raise SystemExit("No parquet files downloaded; check --months values.")
 
-    converted = pd.concat((to_train_stop_events(pd.read_parquet(path)) for path in parquet_files), ignore_index=True)
+        converted = pd.concat((to_train_stop_events(pd.read_parquet(path)) for path in parquet_files), ignore_index=True)
 
-    output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    converted.to_csv(output_path, index=False)
-    print(f"Wrote {len(converted)} train-stop events from {len(parquet_files)} month(s) to {output_path}")
+        output_path = Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        converted.to_csv(output_path, index=False)
+        print(f"Wrote {len(converted)} train-stop events from {len(parquet_files)} month(s) to {output_path}")
+    finally:
+        if not args.keep_cache:
+            shutil.rmtree(cache_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

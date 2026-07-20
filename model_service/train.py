@@ -8,7 +8,14 @@ from typing import Callable, Optional
 import lightgbm as lgb
 import pandas as pd
 
-from model_service.features import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, build_training_table, load_history_raw
+from model_service.features import (
+    CATEGORICAL_COLUMNS,
+    FEATURE_COLUMNS,
+    add_rolling_history_features,
+    add_schedule_features,
+    canonicalize,
+    load_history_raw,
+)
 
 CATEGORICAL_INDICES = [FEATURE_COLUMNS.index(col) for col in CATEGORICAL_COLUMNS]
 
@@ -63,7 +70,13 @@ def train_models(
 
     report(5, "loading history")
     raw = load_history_raw(mongo_uri, mongo_database)
-    table = build_training_table(raw)
+    report(10, f"loaded {len(raw)} rows; canonicalizing")
+    canon = canonicalize(raw)
+    report(15, "computing rolling history features (train/route/station delay stats)")
+    rolled = add_rolling_history_features(canon, on_progress=lambda message: report(15, message))
+    report(22, "computing schedule features")
+    table = add_schedule_features(rolled)
+    report(25, "building category maps")
     category_maps = build_category_maps(table)
     train_frame, valid_frame = chronological_split(table)
 
@@ -101,6 +114,7 @@ def evaluate_regression(booster: lgb.Booster, valid_frame: pd.DataFrame, categor
     return {
         "rows": len(valid_frame),
         "mae_min": round(float((prediction - valid_frame["arrival_delay_min"]).abs().mean()), 2),
+        "mean_abs_delay_min": round(float(valid_frame["arrival_delay_min"].abs().mean()), 2),
     }
 
 
@@ -124,4 +138,14 @@ if __name__ == "__main__":
     parser.add_argument("--mongo-uri", default="mongodb://localhost:27017")
     parser.add_argument("--mongo-database", default="db_risk_factor")
     args = parser.parse_args()
-    print(json.dumps(train_models(args.model_dir, mongo_uri=args.mongo_uri, mongo_database=args.mongo_database), indent=2))
+
+    def _print_progress(progress: int, message: str) -> None:
+        print(f"[{progress:3d}%] {message}", flush=True)
+
+    metrics = train_models(
+        args.model_dir,
+        mongo_uri=args.mongo_uri,
+        mongo_database=args.mongo_database,
+        on_progress=_print_progress,
+    )
+    print(json.dumps(metrics, indent=2))

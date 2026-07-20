@@ -14,6 +14,7 @@
 
   async function scan() {
     const candidates = findJourneyCards();
+    console.debug("[bahn-delay-overlay] scan found", candidates.length, "journey card(s)");
     for (const card of candidates) {
       if (card.dataset.delayOverlayProcessed === "true") {
         continue;
@@ -36,6 +37,7 @@
         const estimate = await fetchEstimate(journey);
         renderEstimate(card, journey, estimate);
       } catch (error) {
+        console.error("[bahn-delay-overlay] estimate failed for", journey.trainNumber, error);
         renderError(card, error);
       }
     }
@@ -84,7 +86,13 @@
     const stationCandidates = rawText
       .split("\n")
       .map((value) => normalize(value))
-      .filter((value) => value && !/\d{1,2}:\d{2}/.test(value) && !/^\d+\s*(min|h)$/.test(value));
+      .filter((value) =>
+        value &&
+        !/\d{1,2}:\d{2}/.test(value) &&
+        !/^\d+\s*(min|h)$/.test(value) &&
+        !/^dauer\b/i.test(value) &&
+        /[a-zA-ZÀ-ÿ]/.test(value)
+      );
 
     const departure = stationCandidates[0] || "Unknown departure";
     const destination = stationCandidates[1] || "Unknown destination";
@@ -121,12 +129,15 @@
   }
 
   function renderEstimate(card, journey, estimate) {
-    const total = estimate.totalEstimatedDelayMinutes || 0;
-    const cancellationProbability = estimate.totalCancellationProbability || 0;
+    const total = estimate.totalEstimatedDelayMinutes ?? 0;
+    const cancellationProbability = estimate.totalCancellationProbability ?? 0;
     const copy = getCopy();
     const reimbursementEligible = total >= 60;
     const legs = (estimate.legs || [])
       .map((leg) => {
+        if (typeof leg.estimatedDelayMinutes !== "number") {
+          return `${leg.from} → ${copy.noData}`;
+        }
         const range = `+${leg.estimatedDelayMinutesLow}–${leg.estimatedDelayMinutesHigh}`;
         return `${leg.from} → ${range} ${copy.minute} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
       })
@@ -139,7 +150,9 @@
       copy.disclaimer
     ].filter(Boolean).join("\n");
 
-    const legDelays = (estimate.legs || []).map((leg) => leg.estimatedDelayMinutes || 0);
+    const legDelays = (estimate.legs || []).map((leg) =>
+      typeof leg.estimatedDelayMinutes === "number" ? leg.estimatedDelayMinutes : null
+    );
     const renderedEstimate = { hint, legDelays, copy, reimbursementEligible };
     estimatesByTrain.set(journey.trainNumber, renderedEstimate);
     applyEstimateToTrain(journey.trainNumber, renderedEstimate);
@@ -175,11 +188,12 @@
         continue;
       }
 
+      const noDataHint = Array.isArray(legDelays) && legDelays.length > 0 ? copy.noData : hint;
       const hintTarget = document.createElement("span");
       hintTarget.className = "bahn-delay-overlay__time-hint bahn-delay-overlay__time-hint--delayed";
       hintTarget.textContent = ` (${copy.unavailableMarker})`;
-      hintTarget.dataset.delayHint = hint;
-      hintTarget.setAttribute("aria-label", hint);
+      hintTarget.dataset.delayHint = noDataHint;
+      hintTarget.setAttribute("aria-label", noDataHint);
       timeTarget.append(hintTarget);
     }
 
@@ -306,6 +320,7 @@
         disclaimer: "Schätzung auf Basis historischer Daten, kein offizielles DB-Angebot.",
         unavailable: "Verspätungsschätzung nicht verfügbar",
         unavailableMarker: "nicht verfügbar",
+        noData: "Keine Daten für diesen Zug/diese Strecke",
         reimbursementMarker: "25 % Erstattung",
         reimbursementHint: "Voraussichtlich mindestens 60 Min. Verspätung am Ziel. Bei Einzelfahrkarten können 25 % des Fahrpreises erstattet werden."
       };
@@ -319,6 +334,7 @@
       disclaimer: "Estimate based on historical data, not an official DB source.",
       unavailable: "Estimated delay unavailable",
       unavailableMarker: "unavailable",
+      noData: "No data for this train/route",
       reimbursementMarker: "25% refund",
       reimbursementHint: "Expected arrival delay of at least 60 minutes. Single tickets may qualify for a 25% fare refund."
     };
