@@ -43,7 +43,7 @@
         renderEstimate(card, journey, estimate);
       } catch (error) {
         console.error("[bahn-delay-overlay] estimate failed for", journey.trainNumber, error);
-        renderError(card, error);
+        renderError(card, error, journey);
       }
     }
 
@@ -511,7 +511,8 @@
     const legDelays = (estimate.legs || []).map((leg) =>
       typeof leg.estimatedDelayMinutes === "number" ? leg.estimatedDelayMinutes : null
     );
-    const renderedEstimate = { hint, legDelays, copy, reimbursementEligible };
+    const meta = { trainNumber: journey.trainNumber, from: journey.departure, to: journey.destination };
+    const renderedEstimate = { hint, legDelays, copy, reimbursementEligible, meta };
     estimatesByTrain.set(canonicalTrainNumber(journey.trainNumber), {
       trainNumber: journey.trainNumber,
       estimate: renderedEstimate
@@ -519,13 +520,16 @@
     applyEstimateToTrain(journey.trainNumber, renderedEstimate);
   }
 
-  function renderError(card, error) {
+  function renderError(card, error, journey) {
     const copy = getCopy();
-    attachHints(card, `${copy.unavailable}\n${error.message}`, null, copy, false);
+    const meta = { trainNumber: journey.trainNumber, from: journey.departure, to: journey.destination };
+    attachHints(card, `${copy.unavailable}\n${error.message}`, null, copy, false, false, meta);
   }
 
-  function attachHints(card, hint, legDelays, copy, reimbursementEligible, showOriginalTime = false) {
+  // Click (not hover) opens the same detail modal Reiseplan legs use - see applyTarget.
+  function attachHints(card, hint, legDelays, copy, reimbursementEligible, showOriginalTime = false, meta) {
     const timeTargets = findTimeTargets(card);
+    const info = { kind: "inline", hint };
 
     for (const [index, timeTarget] of timeTargets.entries()) {
       const delayMinutes = delayForTimeTarget(index, timeTargets.length, legDelays);
@@ -535,16 +539,16 @@
         timeTarget.dataset.delayOverlayAnnotated = "true";
 
         if (showOriginalTime) {
-          renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint);
+          renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint, meta, copy);
         } else {
           timeTarget.textContent = formatEstimatedTime(plannedTime, delayMinutes);
           timeTarget.classList.add(
             "bahn-delay-overlay__estimated-time",
             `bahn-delay-overlay__estimated-time--${status}`,
-            "bahn-delay-overlay__estimated-time--hint"
+            "bahn-delay-overlay__estimated-time--clickable"
           );
-          timeTarget.dataset.delayHint = hint;
           timeTarget.setAttribute("aria-label", hint);
+          timeTarget.addEventListener("click", () => openDetailModal(meta, info, copy));
         }
         continue;
       }
@@ -552,19 +556,19 @@
       timeTarget.dataset.delayOverlayAnnotated = "true";
       const noDataHint = Array.isArray(legDelays) && legDelays.length > 0 ? copy.noData : hint;
       const hintTarget = document.createElement("span");
-      hintTarget.className = "bahn-delay-overlay__time-hint bahn-delay-overlay__time-hint--delayed";
+      hintTarget.className = "bahn-delay-overlay__time-hint bahn-delay-overlay__time-hint--delayed bahn-delay-overlay__time-hint--clickable";
       hintTarget.textContent = ` (${copy.unavailableMarker})`;
-      hintTarget.dataset.delayHint = noDataHint;
       hintTarget.setAttribute("aria-label", noDataHint);
+      hintTarget.addEventListener("click", () => openDetailModal(meta, { kind: "inline", hint: noDataHint }, copy));
       timeTarget.append(hintTarget);
     }
 
     if (reimbursementEligible && timeTargets.length > 0) {
-      attachReimbursementHint(timeTargets[timeTargets.length - 1], copy, hint);
+      attachReimbursementHint(timeTargets[timeTargets.length - 1], copy, hint, meta);
     }
   }
 
-  function renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint) {
+  function renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint, meta, copy) {
     const original = document.createElement("span");
     original.className = "bahn-delay-overlay__original-time";
     original.textContent = plannedTime;
@@ -573,11 +577,11 @@
     estimated.className = [
       "bahn-delay-overlay__estimated-time",
       `bahn-delay-overlay__estimated-time--${status}`,
-      "bahn-delay-overlay__estimated-time--hint"
+      "bahn-delay-overlay__estimated-time--clickable"
     ].join(" ");
     estimated.textContent = formatEstimatedTime(plannedTime, delayMinutes);
-    estimated.dataset.delayHint = hint;
     estimated.setAttribute("aria-label", hint);
+    estimated.addEventListener("click", () => openDetailModal(meta, { kind: "inline", hint }, copy));
 
     timeTarget.replaceChildren(original, document.createTextNode(" "), estimated);
   }
@@ -607,7 +611,8 @@
         estimate.legDelays,
         estimate.copy,
         estimate.reimbursementEligible,
-        isDetailScope(scope)
+        isDetailScope(scope),
+        estimate.meta
       );
     }
   }
@@ -628,12 +633,12 @@
     return legDelays[legIndex];
   }
 
-  function attachReimbursementHint(timeTarget, copy, hint) {
+  function attachReimbursementHint(timeTarget, copy, hint, meta) {
     const reimbursement = document.createElement("span");
-    reimbursement.className = "bahn-delay-overlay__reimbursement-hint";
+    reimbursement.className = "bahn-delay-overlay__reimbursement-hint bahn-delay-overlay__time-hint--clickable";
     reimbursement.textContent = ` · ${copy.reimbursementMarker}`;
-    reimbursement.dataset.delayHint = hint;
     reimbursement.setAttribute("aria-label", hint);
+    reimbursement.addEventListener("click", () => openDetailModal(meta, { kind: "inline", hint }, copy));
     timeTarget.append(reimbursement);
   }
 

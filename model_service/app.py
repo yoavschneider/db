@@ -497,16 +497,17 @@ def risk_lines(limit: int = 10, min_events: int = 5) -> dict:
 def history(trainNumber: str, station: str = "", days: int = 30, limit: int = 60) -> dict:
     """Real stop events for one train over the last `days`, newest first - the raw list
     behind the click-through delay-history modal (distinct from /predict's aggregated
-    stats). Narrowed to `station` when given, since a train's history at its actual
-    stop on this leg is what a rider cares about, not every stop on its whole route."""
-    latest = latest_event_time(MONGO_URI, MONGO_DATABASE)
-    if latest is None:
-        return {"events": []}
-
-    window_start = (latest - pd.Timedelta(days=days)).to_pydatetime()
+    stats, which deliberately anchor to the dataset's latest ingested date rather than
+    wall-clock "now" - see features.latest_event_time). This is a rider-facing "how has
+    this train actually been running lately" list, so it anchors to real today even
+    though the imported dataset may not cover the full window yet. Narrowed to `station`
+    when given, since a train's history at its actual stop on this leg is what a rider
+    cares about, not every stop on its whole route."""
+    now = datetime.now(UTC)
+    window_start = now - timedelta(days=days)
     query: dict = {
         "train_number": trainNumber,
-        "planned_arrival_time": {"$gte": window_start, "$lte": latest.to_pydatetime()},
+        "planned_arrival_time": {"$gte": window_start, "$lte": now},
     }
     if station:
         query["station_name"] = station
