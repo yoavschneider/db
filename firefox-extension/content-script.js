@@ -116,9 +116,13 @@
   }
 
   async function fetchEstimate(journey) {
+    // The backend's historical data keys trains by their bare number (e.g. "801"),
+    // separate from the type (e.g. "ICE") - sending the combined display string
+    // ("ICE 801") as trainNumber never matches, so every leg comes back as no-data.
+    const { type, number } = splitTrainNumber(journey.trainNumber);
     const result = await browser.runtime.sendMessage({
       type: "estimate-delay",
-      journey
+      journey: { ...journey, trainNumber: number, trainType: type }
     });
 
     if (!result || !result.ok) {
@@ -126,6 +130,11 @@
     }
 
     return result.estimate;
+  }
+
+  function splitTrainNumber(combined) {
+    const match = (combined || "").match(/^([A-Za-z]+)\s?(\d{1,5})$/);
+    return match ? { type: match[1], number: match[2] } : { type: "unknown", number: combined };
   }
 
   function renderEstimate(card, journey, estimate) {
