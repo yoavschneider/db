@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -11,6 +12,7 @@ from typing import Optional
 import lightgbm as lgb
 import pandas as pd
 import pyarrow.parquet as pq
+import redis
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,6 +31,10 @@ from scripts.fetch_deutsche_bahn_data import HF_REPO, to_train_stop_events
 MODEL_DIR = os.getenv("MODEL_DIR", "model_service/models")
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 MONGO_DATABASE = os.getenv("MONGO_DATABASE", "db_risk_factor")
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+PREDICT_CACHE_TTL_SECONDS = 60 * 60
+PREDICT_CACHE_TTL_FAR_FUTURE_SECONDS = 60 * 60 * 24
+PREDICT_CACHE_FAR_FUTURE_THRESHOLD = timedelta(days=7)
 DEFAULT_DELAY_SPREAD = 8.0
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -52,6 +58,18 @@ def predictions_collection():
         return client[MONGO_DATABASE]["predictions"]
     except Exception as error:  # noqa: BLE001 - logging never blocks a prediction response
         logger.warning("Mongo unavailable, skipping prediction logging: %s", error)
+        return None
+
+
+def cache_client():
+    # ponytail: same fresh-client-per-call tradeoff as predictions_collection() -
+    # cache is best-effort, so any connection error just falls back to a live predict.
+    try:
+        client = redis.from_url(REDIS_URL, socket_timeout=1)
+        client.ping()
+        return client
+    except Exception as error:  # noqa: BLE001 - cache is never allowed to block a prediction
+        logger.warning("Redis unavailable, skipping predict cache: %s", error)
         return None
 
 
@@ -483,6 +501,14 @@ def predict(req: PredictRequest) -> PredictResponse:
         logger.warning("predict rejected for train %s: model not ready", req.trainNumber)
         raise HTTPException(status_code=503, detail="Model not trained yet. Call /train first.")
 
+    cache = cache_client()
+    cache_key = "predict:" + hashlib.sha256(req.model_dump_json().encode()).hexdigest()
+    if cache:
+        cached = cache.get(cache_key)
+        if cached:
+            logger.info("predict cache hit train=%s", req.trainNumber)
+            return PredictResponse.model_validate_json(cached)
+
     event_time = pd.Timestamp(req.departureTime) if req.departureTime else pd.Timestamp.now()
     if event_time.tzinfo is not None:
         event_time = event_time.tz_convert("UTC").tz_localize(None)
@@ -511,6 +537,10 @@ def predict(req: PredictRequest) -> PredictResponse:
         legs.append(estimate_leg(leg, features))
 
     response = PredictResponse(legs=legs)
+    if cache:
+        far_future = event_time - pd.Timestamp(started_at).tz_localize(None) > PREDICT_CACHE_FAR_FUTURE_THRESHOLD
+        ttl = PREDICT_CACHE_TTL_FAR_FUTURE_SECONDS if far_future else PREDICT_CACHE_TTL_SECONDS
+        cache.setex(cache_key, ttl, response.model_dump_json())
     log_prediction(req, event_time, response)
     elapsed_ms = (datetime.now(UTC) - started_at).total_seconds() * 1000
     logger.info("predict train=%s legs=%d took=%.0fms", req.trainNumber, len(response.legs), elapsed_ms)
