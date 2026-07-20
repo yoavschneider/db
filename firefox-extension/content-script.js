@@ -129,11 +129,16 @@
   }
 
   function renderEstimate(card, journey, estimate) {
-    const total = estimate.totalEstimatedDelayMinutes ?? 0;
-    const cancellationProbability = estimate.totalCancellationProbability ?? 0;
+    const legsData = estimate.legs || [];
+    const hasTotal = typeof estimate.totalEstimatedDelayMinutes === "number";
+    const partial = hasTotal && legsData.some((leg) => typeof leg.estimatedDelayMinutes !== "number");
+    const total = hasTotal ? estimate.totalEstimatedDelayMinutes : null;
+    const cancellationProbability = typeof estimate.totalCancellationProbability === "number"
+      ? estimate.totalCancellationProbability
+      : null;
     const copy = getCopy();
-    const reimbursementEligible = total >= 60;
-    const legs = (estimate.legs || [])
+    const reimbursementEligible = typeof total === "number" && total >= 60;
+    const legs = legsData
       .map((leg) => {
         if (typeof leg.estimatedDelayMinutes !== "number") {
           return `${leg.from} → ${copy.noData}`;
@@ -142,9 +147,14 @@
         return `${leg.from} → ${range} ${copy.minute} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
       })
       .join("\n");
+    const totalLine = hasTotal
+      ? `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}${partial ? ` (${copy.partial})` : ""}, ${
+          cancellationProbability === null ? "?" : Math.round(cancellationProbability * 100)
+        }% ${copy.cancellationRisk}`
+      : `${journey.trainNumber}: ${copy.noData}`;
     const hint = [
       copy.estimatedDelay,
-      `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}, ${Math.round(cancellationProbability * 100)}% ${copy.cancellationRisk}`,
+      totalLine,
       legs,
       reimbursementEligible ? copy.reimbursementHint : null,
       copy.disclaimer
@@ -321,6 +331,7 @@
         unavailable: "Verspätungsschätzung nicht verfügbar",
         unavailableMarker: "nicht verfügbar",
         noData: "Keine Daten für diesen Zug/diese Strecke",
+        partial: "Teilstrecke ohne Daten",
         reimbursementMarker: "25 % Erstattung",
         reimbursementHint: "Voraussichtlich mindestens 60 Min. Verspätung am Ziel. Bei Einzelfahrkarten können 25 % des Fahrpreises erstattet werden."
       };
@@ -335,6 +346,7 @@
       unavailable: "Estimated delay unavailable",
       unavailableMarker: "unavailable",
       noData: "No data for this train/route",
+      partial: "partial, some legs missing data",
       reimbursementMarker: "25% refund",
       reimbursementHint: "Expected arrival delay of at least 60 minutes. Single tickets may qualify for a 25% fare refund."
     };

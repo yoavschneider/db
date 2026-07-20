@@ -268,25 +268,27 @@ def query_recent_history(
     pay for the whole dataset training needs."""
     window_start = (event_time - _WINDOWS[-1][1]).to_pydatetime()
     cutoff = event_time.to_pydatetime()
-    time_filter = {
+    time_fields = ["planned_arrival_time", "planned_departure_time"]
+    identity_clauses = [
+        {"train_number": train_number},
+        {"origin_station": origin_station, "destination_station": destination_station},
+        {"station_id": station_key},
+        {"station_name": station_key},
+    ]
+    # ponytail: {$and: [{$or: time}, {$or: identity}]} can't be served by any single
+    # index and forces a full collection scan on this 30M+ row collection. Flattening
+    # to a top-level $or of (time AND identity) pairs is the same predicate, but each
+    # branch is a plain compound-index lookup that Mongo can union efficiently.
+    query = {
         "$or": [
-            {"planned_arrival_time": {"$gte": window_start, "$lt": cutoff}},
-            {"planned_departure_time": {"$gte": window_start, "$lt": cutoff}},
-        ]
-    }
-    identity_filter = {
-        "$or": [
-            {"train_number": train_number},
-            {"origin_station": origin_station, "destination_station": destination_station},
-            {"station_id": station_key},
-            {"station_name": station_key},
+            {time_field: {"$gte": window_start, "$lt": cutoff}, **identity_clause}
+            for time_field in time_fields
+            for identity_clause in identity_clauses
         ]
     }
     client = MongoClient(mongo_uri, serverSelectionTimeoutMS=2000)
     projection = {"_id": 0, **{field: 1 for field in _TRAINING_FIELDS}}
-    docs = list(
-        client[mongo_database]["train_stop_events"].find({"$and": [time_filter, identity_filter]}, projection)
-    )
+    docs = list(client[mongo_database]["train_stop_events"].find(query, projection))
     return canonicalize(pd.DataFrame(docs, columns=_TRAINING_FIELDS))
 
 

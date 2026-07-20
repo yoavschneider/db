@@ -82,6 +82,9 @@ def main() -> None:
         unique=True,
         name="service_train_station_stop",
     )
+    # Query-support indexes on train_stop_events (train_number/station/time combos) are
+    # created by model_service on startup (see model_service/app.py:_ensure_indexes) so
+    # they self-heal on every deploy instead of depending on this import having run.
     database.future_timetable.create_index(
         [("service_date", ASCENDING), ("train_id", ASCENDING), ("station_id", ASCENDING), ("stop_sequence", ASCENDING)],
         unique=True,

@@ -14,7 +14,7 @@ import pyarrow.parquet as pq
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
-from pymongo import MongoClient
+from pymongo import ASCENDING, MongoClient
 from pymongo.errors import BulkWriteError
 
 from model_service.features import FEATURE_COLUMNS, query_arrival_window, query_recent_history, snapshot_features
@@ -129,11 +129,40 @@ train_status = _new_job_status()
 fetch_status = _new_job_status()
 
 
+def _ensure_indexes() -> None:
+    # ponytail: idempotent - create_index no-ops if the index already exists, so this
+    # is cheap on every restart and keeps the serving indexes from depending on someone
+    # having re-run scripts/import_mongo.py against this database.
+    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
+    collection = client[MONGO_DATABASE]["train_stop_events"]
+    collection.create_index(
+        [("train_number", ASCENDING), ("station_name", ASCENDING), ("planned_arrival_time", ASCENDING)],
+        name="train_station_arrival",
+    )
+    for time_field in ("planned_arrival_time", "planned_departure_time"):
+        collection.create_index(
+            [("train_number", ASCENDING), (time_field, ASCENDING)], name=f"train_number_{time_field}"
+        )
+        collection.create_index(
+            [("origin_station", ASCENDING), ("destination_station", ASCENDING), (time_field, ASCENDING)],
+            name=f"origin_destination_{time_field}",
+        )
+        collection.create_index([("station_id", ASCENDING), (time_field, ASCENDING)], name=f"station_id_{time_field}")
+        collection.create_index(
+            [("station_name", ASCENDING), (time_field, ASCENDING)], name=f"station_name_{time_field}"
+        )
+
+
 @app.on_event("startup")
 def _startup() -> None:
     logger.info("loading model from %s", MODEL_DIR)
     state.load(MODEL_DIR)
     logger.info("model ready=%s", state.ready)
+    try:
+        _ensure_indexes()
+        logger.info("train_stop_events indexes ensured")
+    except Exception as error:  # noqa: BLE001 - missing indexes degrade query speed, not correctness
+        logger.warning("failed to ensure train_stop_events indexes: %s", error)
 
 
 @app.get("/health")
