@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 
 	"bahn-delay-overlay/backend/internal/delay"
 	"bahn-delay-overlay/backend/internal/model"
@@ -22,6 +23,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/health", h.handleHealth)
 	mux.HandleFunc("/api/v1/estimate", h.handleEstimate)
 	mux.HandleFunc("/api/v1/estimate-itinerary", h.handleEstimateItinerary)
+	mux.HandleFunc("/api/v1/history", h.handleHistory)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -95,6 +97,45 @@ func validateItinerary(req model.ItineraryRequest) error {
 		}
 	}
 	return nil
+}
+
+func (h *Handler) handleHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		writeNoContent(w)
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+
+	trainNumber := r.URL.Query().Get("trainNumber")
+	if trainNumber == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "trainNumber is required"})
+		return
+	}
+	station := r.URL.Query().Get("station")
+	days := parseIntOrDefault(r.URL.Query().Get("days"), 30)
+	limit := parseIntOrDefault(r.URL.Query().Get("limit"), 60)
+
+	body, status, err := h.delayService.History(trainNumber, station, days, limit)
+	if err != nil {
+		log.Printf("history failed for train %s: %v", trainNumber, err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func parseIntOrDefault(raw string, fallback int) int {
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
 }
 
 func validate(req model.EstimateRequest) error {

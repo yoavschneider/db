@@ -1,7 +1,8 @@
 const API_BASE = "http://127.0.0.1:8080/api/v1";
 const ENDPOINTS = {
-  "estimate-delay": { url: `${API_BASE}/estimate`, payloadKey: "journey" },
-  "estimate-itinerary": { url: `${API_BASE}/estimate-itinerary`, payloadKey: "itinerary" }
+  "estimate-delay": { method: "POST", url: `${API_BASE}/estimate`, payloadKey: "journey" },
+  "estimate-itinerary": { method: "POST", url: `${API_BASE}/estimate-itinerary`, payloadKey: "itinerary" },
+  "history-request": { method: "GET", url: `${API_BASE}/history`, payloadKey: "query" }
 };
 
 // ponytail: MV3 service workers can't use an async listener directly (its return
@@ -15,12 +16,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   (async () => {
     try {
-      const response = await fetch(endpoint.url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(message[endpoint.payloadKey])
+      const url = endpoint.method === "GET"
+        ? `${endpoint.url}?${new URLSearchParams(message[endpoint.payloadKey] || {})}`
+        : endpoint.url;
+      const response = await fetch(url, {
+        method: endpoint.method,
+        headers: endpoint.method === "GET" ? undefined : { "Content-Type": "application/json" },
+        body: endpoint.method === "GET" ? undefined : JSON.stringify(message[endpoint.payloadKey])
       });
 
       if (!response.ok) {

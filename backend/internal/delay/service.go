@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"bahn-delay-overlay/backend/internal/model"
@@ -153,6 +155,34 @@ func connectionRisk(legIndex, transferMinutes int, leg model.ItineraryLegResult)
 		risk.Risk = "ok"
 	}
 	return risk
+}
+
+// History proxies the click-through delay-history list straight through to the model
+// service - it's read-only display data, not something the backend needs to reshape.
+func (s *Service) History(trainNumber, station string, days, limit int) ([]byte, int, error) {
+	query := url.Values{}
+	query.Set("trainNumber", trainNumber)
+	if station != "" {
+		query.Set("station", station)
+	}
+	if days > 0 {
+		query.Set("days", fmt.Sprintf("%d", days))
+	}
+	if limit > 0 {
+		query.Set("limit", fmt.Sprintf("%d", limit))
+	}
+
+	resp, err := s.httpClient.Get(s.modelServiceURL + "/history?" + query.Encode())
+	if err != nil {
+		return nil, 0, fmt.Errorf("call model service: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read model service response: %w", err)
+	}
+	return body, resp.StatusCode, nil
 }
 
 func toEstimateResponse(trainNumber string, parsed predictResponse) model.EstimateResponse {

@@ -493,6 +493,52 @@ def risk_lines(limit: int = 10, min_events: int = 5) -> dict:
     return {"lines": lines}
 
 
+@app.get("/history")
+def history(trainNumber: str, station: str = "", days: int = 30, limit: int = 60) -> dict:
+    """Real stop events for one train over the last `days`, newest first - the raw list
+    behind the click-through delay-history modal (distinct from /predict's aggregated
+    stats). Narrowed to `station` when given, since a train's history at its actual
+    stop on this leg is what a rider cares about, not every stop on its whole route."""
+    latest = latest_event_time(MONGO_URI, MONGO_DATABASE)
+    if latest is None:
+        return {"events": []}
+
+    window_start = (latest - pd.Timedelta(days=days)).to_pydatetime()
+    query: dict = {
+        "train_number": trainNumber,
+        "planned_arrival_time": {"$gte": window_start, "$lte": latest.to_pydatetime()},
+    }
+    if station:
+        query["station_name"] = station
+
+    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
+    projection = {"_id": 0, "station_name": 1, "planned_arrival_time": 1, "actual_arrival_time": 1, "cancelled": 1}
+    docs = list(
+        client[MONGO_DATABASE]["train_stop_events"]
+        .find(query, projection)
+        .sort("planned_arrival_time", -1)
+        .limit(limit)
+    )
+
+    events = []
+    for doc in docs:
+        planned = doc.get("planned_arrival_time")
+        actual = doc.get("actual_arrival_time")
+        cancelled = bool(int(doc.get("cancelled") or 0))
+        delay_minutes = None
+        if planned is not None and actual is not None and not cancelled:
+            delay_minutes = round((actual - planned).total_seconds() / 60)
+        events.append(
+            {
+                "date": planned.isoformat() if planned is not None else None,
+                "station": doc.get("station_name"),
+                "delayMinutes": delay_minutes,
+                "cancelled": cancelled,
+            }
+        )
+    return {"events": events}
+
+
 @app.get("/accuracy")
 def accuracy() -> dict:
     collection = predictions_collection()

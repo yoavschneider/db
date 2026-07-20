@@ -216,48 +216,38 @@
       return;
     }
 
-    legs.forEach((leg, i) => annotateLeg(leg, response.legs[i], copy));
-    for (const connection of response.connections || []) {
-      annotateConnectionRisk(legs[connection.afterLegIndex], connection, copy);
-    }
+    const connectionByLegIndex = new Map((response.connections || []).map((c) => [c.afterLegIndex, c]));
+
+    legs.forEach((leg, i) => {
+      const info = legDisplayInfo(leg, response.legs[i], copy);
+      applyTarget(leg.departureTimeTarget, info, leg, copy);
+
+      const connection = connectionByLegIndex.get(i);
+      const riskInfo = connection ? connectionRiskInfo(connection, copy) : null;
+      // Both a leg's own delay hint and a connection-risk warning can apply to the same
+      // arrival-time element; merge into one tooltip instead of stacking two independent
+      // hint spans on top of each other (which used to render as overlapping tooltips).
+      applyTarget(leg.arrivalTimeTarget, mergeWithRisk(info, riskInfo), leg, copy);
+    });
   }
 
-  function annotateLeg(leg, legResult, copy) {
+  function legDisplayInfo(leg, legResult, copy) {
     if (!legResult) {
-      return;
+      return null;
     }
     if (!leg.trainNumber) {
-      for (const target of [leg.departureTimeTarget, leg.arrivalTimeTarget]) {
-        appendMarker(target, "bahn-delay-overlay__time-hint--no-data", copy.unavailableMarker, copy.nonDbLeg);
-      }
-      return;
+      return { kind: "marker", markerClass: "bahn-delay-overlay__time-hint--no-data", label: copy.unavailableMarker, hint: copy.nonDbLeg };
     }
 
     const total = typeof legResult.estimatedDelayMinutes === "number" ? legResult.estimatedDelayMinutes : null;
-    const hint = total === null
-      ? copy.noData
-      : `${leg.trainNumber}: +${total} ${copy.minute}, ${
-          Math.round((legResult.cancellationProbability || 0) * 100)
-        }% ${copy.cancellationRisk}`;
-
-    for (const target of [leg.departureTimeTarget, leg.arrivalTimeTarget]) {
-      if (!target) {
-        continue;
-      }
-      if (total === null) {
-        appendMarker(target, "bahn-delay-overlay__time-hint--delayed", copy.unavailableMarker, hint);
-      } else {
-        target.dataset.delayOverlayAnnotated = "true";
-        const status = total === 0 ? "on-time" : "delayed";
-        target.classList.add(
-          "bahn-delay-overlay__estimated-time",
-          `bahn-delay-overlay__estimated-time--${status}`,
-          "bahn-delay-overlay__estimated-time--hint"
-        );
-        target.dataset.delayHint = hint;
-        target.setAttribute("aria-label", hint);
-      }
+    if (total === null) {
+      return { kind: "marker", markerClass: "bahn-delay-overlay__time-hint--delayed", label: copy.unavailableMarker, hint: copy.noData };
     }
+
+    const hint = `${leg.trainNumber}: +${total} ${copy.minute}, ${
+      Math.round((legResult.cancellationProbability || 0) * 100)
+    }% ${copy.cancellationRisk}`;
+    return { kind: "inline", status: total === 0 ? "on-time" : "delayed", hint };
   }
 
   const CONNECTION_RISK_COPY = {
@@ -266,15 +256,157 @@
     tight: (copy) => ["bahn-delay-overlay__time-hint--risk-tight", "⚠", copy.connectionRiskTight]
   };
 
-  function annotateConnectionRisk(leg, connection, copy) {
-    if (!leg) {
-      return;
-    }
+  function connectionRiskInfo(connection, copy) {
     const marker = CONNECTION_RISK_COPY[connection.risk];
     if (!marker) {
-      return; // "ok": buffer comfortably covers the predicted delay, nothing to flag
+      return null; // "ok": buffer comfortably covers the predicted delay, nothing to flag
     }
-    appendMarker(leg.arrivalTimeTarget, ...marker(copy));
+    const [markerClass, label, hint] = marker(copy);
+    return { markerClass, label, hint };
+  }
+
+  function mergeWithRisk(info, riskInfo) {
+    if (!riskInfo) {
+      return info;
+    }
+    if (!info) {
+      return { kind: "marker", markerClass: riskInfo.markerClass, label: riskInfo.label, hint: riskInfo.hint };
+    }
+    return { ...info, hint: `${info.hint}\n${riskInfo.hint}` };
+  }
+
+  // Click (not hover) opens the detail modal - a single click target per time element
+  // instead of a hover tooltip avoids the overlapping-tooltip problem for good, and
+  // makes room to show the last-month delay history alongside the current estimate.
+  function applyTarget(target, info, leg, copy) {
+    if (!target || !info) {
+      return;
+    }
+    target.dataset.delayOverlayAnnotated = "true";
+    if (info.kind === "inline") {
+      target.classList.add(
+        "bahn-delay-overlay__estimated-time",
+        `bahn-delay-overlay__estimated-time--${info.status}`,
+        "bahn-delay-overlay__estimated-time--clickable"
+      );
+      target.setAttribute("aria-label", info.hint);
+      target.addEventListener("click", () => openDetailModal(leg, info, copy));
+    } else {
+      const span = document.createElement("span");
+      span.className = `bahn-delay-overlay__time-hint bahn-delay-overlay__time-hint--clickable ${info.markerClass}`;
+      span.textContent = ` (${info.label})`;
+      span.setAttribute("aria-label", info.hint);
+      span.addEventListener("click", () => openDetailModal(leg, info, copy));
+      target.append(span);
+    }
+  }
+
+  function closeDetailModal() {
+    const existing = document.getElementById("bahn-delay-overlay-modal");
+    if (existing) {
+      existing.remove();
+      document.removeEventListener("keydown", closeDetailModalOnEscape);
+    }
+  }
+
+  function closeDetailModalOnEscape(event) {
+    if (event.key === "Escape") {
+      closeDetailModal();
+    }
+  }
+
+  async function openDetailModal(leg, info, copy) {
+    closeDetailModal();
+
+    const overlay = document.createElement("div");
+    overlay.id = "bahn-delay-overlay-modal";
+    overlay.className = "bahn-delay-overlay__modal-backdrop";
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) {
+        closeDetailModal();
+      }
+    });
+
+    const dialog = document.createElement("div");
+    dialog.className = "bahn-delay-overlay__modal";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+
+    const closeButton = document.createElement("button");
+    closeButton.type = "button";
+    closeButton.className = "bahn-delay-overlay__modal-close";
+    closeButton.textContent = "×";
+    closeButton.setAttribute("aria-label", copy.modalClose);
+    closeButton.addEventListener("click", closeDetailModal);
+
+    const title = document.createElement("h3");
+    title.className = "bahn-delay-overlay__modal-title";
+    title.textContent = `${leg.from || "?"} → ${leg.to || "?"}`;
+
+    const summary = document.createElement("pre");
+    summary.className = "bahn-delay-overlay__modal-summary";
+    summary.textContent = info.hint;
+
+    const historySection = document.createElement("div");
+    historySection.className = "bahn-delay-overlay__modal-history";
+    historySection.textContent = copy.historyLoading;
+
+    dialog.append(closeButton, title, summary, historySection);
+    overlay.append(dialog);
+    document.body.append(overlay);
+    document.addEventListener("keydown", closeDetailModalOnEscape);
+
+    if (!leg.trainNumber) {
+      historySection.textContent = copy.historyUnavailableNonDb;
+      return;
+    }
+
+    try {
+      const events = await fetchHistory(leg.trainNumber, leg.to);
+      renderHistoryList(historySection, events, copy);
+    } catch (error) {
+      historySection.textContent = `${copy.historyUnavailable}\n${error.message}`;
+    }
+  }
+
+  function renderHistoryList(container, events, copy) {
+    container.textContent = "";
+    if (!events.length) {
+      container.textContent = copy.historyEmpty;
+      return;
+    }
+
+    const heading = document.createElement("h4");
+    heading.className = "bahn-delay-overlay__modal-history-heading";
+    heading.textContent = copy.historyHeading;
+    container.append(heading);
+
+    const list = document.createElement("ul");
+    list.className = "bahn-delay-overlay__modal-history-list";
+    for (const event of events) {
+      const item = document.createElement("li");
+      const date = event.date ? new Date(event.date).toLocaleDateString() : "?";
+      const statusText = event.cancelled
+        ? copy.historyCancelled
+        : typeof event.delayMinutes === "number"
+          ? `+${event.delayMinutes} ${copy.minute}`
+          : "?";
+      item.textContent = `${date} — ${event.station || ""}: ${statusText}`;
+      list.append(item);
+    }
+    container.append(list);
+  }
+
+  async function fetchHistory(trainNumber, station) {
+    const { number } = splitTrainNumber(trainNumber);
+    const result = await browser.runtime.sendMessage({
+      type: "history-request",
+      query: { trainNumber: number, station: station || "", days: "30" }
+    });
+    if (!result || !result.ok) {
+      throw new Error((result && result.error) || "Local backend request failed");
+    }
+    return result.estimate.events || [];
   }
 
   async function fetchItineraryEstimate(legs) {
@@ -564,7 +696,14 @@
         nonDbLeg: "Kein DB-Zug erkannt (z. B. Thalys/Eurostar/TGV) – keine Verspätungsprognose verfügbar.",
         connectionRiskUnknown: "Anschlussrisiko unbekannt: keine Verspätungsdaten für die vorherige Etappe.",
         connectionRiskHigh: "Anschluss gefährdet: die erwartete Verspätung übersteigt die Umstiegszeit. Der Anschlusszug wartet vermutlich nicht.",
-        connectionRiskTight: "Knapper Anschluss: die erwartete Verspätung lässt kaum Puffer für den Umstieg."
+        connectionRiskTight: "Knapper Anschluss: die erwartete Verspätung lässt kaum Puffer für den Umstieg.",
+        modalClose: "Schließen",
+        historyLoading: "Lade Verspätungshistorie…",
+        historyUnavailableNonDb: "Kein DB-Zug erkannt – keine Historie verfügbar.",
+        historyUnavailable: "Verspätungshistorie nicht verfügbar",
+        historyEmpty: "Keine Fahrten in den letzten 30 Tagen gefunden.",
+        historyHeading: "Verspätungen der letzten 30 Tage",
+        historyCancelled: "ausgefallen"
       };
     }
 
@@ -583,7 +722,14 @@
       nonDbLeg: "No DB train detected (e.g. Thalys/Eurostar/TGV) – no delay prediction available.",
       connectionRiskUnknown: "Connection risk unknown: no delay data for the previous leg.",
       connectionRiskHigh: "Connection at risk: the expected delay exceeds the transfer time. The connecting train likely won't wait.",
-      connectionRiskTight: "Tight connection: the expected delay leaves little buffer for the transfer."
+      connectionRiskTight: "Tight connection: the expected delay leaves little buffer for the transfer.",
+      modalClose: "Close",
+      historyLoading: "Loading delay history…",
+      historyUnavailableNonDb: "No DB train detected – no history available.",
+      historyUnavailable: "Delay history unavailable",
+      historyEmpty: "No trips found in the last 30 days.",
+      historyHeading: "Delays over the last 30 days",
+      historyCancelled: "cancelled"
     };
   }
 
