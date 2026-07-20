@@ -22,10 +22,29 @@ MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 # and a real CSV produced by scripts/fetch_deutsche_bahn_data.py.
 TRAIN_STOP_EVENTS_CSV = os.getenv("TRAIN_STOP_EVENTS_CSV", str(ROOT_DIR / "data/sample/train_stop_events_sample.csv"))
 
+DATETIME_FIELDS = {
+    "service_date",
+    "planned_arrival_time",
+    "actual_arrival_time",
+    "planned_departure_time",
+    "actual_departure_time",
+}
+INTEGER_FIELDS = {"stop_sequence", "cancelled"}
+
 
 def csv_documents(path: Path) -> list[dict[str, object]]:
     with path.open(newline="", encoding="utf-8") as source:
-        return [dict(row) for row in csv.DictReader(source)]
+        documents = []
+        for row in csv.DictReader(source):
+            document: dict[str, object] = dict(row)
+            for field in DATETIME_FIELDS & document.keys():
+                value = str(document[field]).strip()
+                document[field] = datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+            for field in INTEGER_FIELDS & document.keys():
+                value = str(document[field]).strip()
+                document[field] = int(value) if value else 0
+            documents.append(document)
+        return documents
 
 
 def json_document(path: Path) -> dict[str, object]:
