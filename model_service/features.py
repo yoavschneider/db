@@ -169,9 +169,33 @@ def schedule_scalar_features(event_time: pd.Timestamp) -> dict:
 
 
 def add_schedule_features(frame: pd.DataFrame) -> pd.DataFrame:
+    """Same fields as schedule_scalar_features (used for a single live prediction),
+    computed for the whole training frame at once.
+
+    Vectorized rather than event_time.apply(schedule_scalar_features).apply(pd.Series):
+    the row-wise version calls a Python function once per row and then expands a
+    Series of dicts into columns, which is fine for one prediction but was the
+    dominant training cost at 31.7M rows (46+ minutes and still not done). hour_bucket
+    and season only take 24 and 12 distinct inputs respectively, so mapping through a
+    small dict is exact and orders of magnitude faster than a per-row callable.
+    """
     frame = frame.copy()
-    scalar = frame["event_time"].apply(schedule_scalar_features).apply(pd.Series)
-    return pd.concat([frame, scalar], axis=1)
+    event_time = frame["event_time"]
+    hour = event_time.dt.hour
+    day_of_week = event_time.dt.dayofweek
+    month = event_time.dt.month
+
+    frame["hour_of_day"] = hour
+    frame["day_of_week"] = day_of_week
+    frame["month"] = month
+    frame["is_weekend"] = day_of_week.isin((5, 6)).astype(int)
+    frame["hour_bucket"] = hour.map({h: hour_bucket(h) for h in range(24)})
+    frame["season"] = month.map({m: season_for_month(m) for m in range(1, 13)})
+
+    unique_dates = event_time.dt.date.unique()
+    holiday_by_date = {date: int(date in DE_HOLIDAYS) for date in unique_dates}
+    frame["is_public_holiday"] = event_time.dt.date.map(holiday_by_date)
+    return frame
 
 
 def _ordered_row_ids(indexed: pd.DataFrame, col: str) -> pd.Series:
