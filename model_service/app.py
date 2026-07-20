@@ -17,7 +17,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from pymongo import ASCENDING, MongoClient
 from pymongo.errors import BulkWriteError
 
-from model_service.features import FEATURE_COLUMNS, query_arrival_window, query_recent_history, snapshot_features
+from model_service.features import (
+    FEATURE_COLUMNS,
+    history_stats,
+    latest_event_time,
+    query_arrival_window,
+    snapshot_features,
+)
 from scripts.fetch_deutsche_bahn_data import HF_REPO, to_train_stop_events
 
 MODEL_DIR = os.getenv("MODEL_DIR", "model_service/models")
@@ -85,8 +91,8 @@ class TrainRequest(BaseModel):
 
 class ModelState:
     # ponytail: no in-process history frame anymore. Training loads its own copy
-    # (train.py calls load_history_raw directly) and serving queries Mongo per
-    # request for just the rows a prediction needs (features.query_recent_history) -
+    # (train.py calls load_history_raw directly) and serving aggregates in Mongo per
+    # request for just the stats a prediction needs (features.history_stats) -
     # neither needs the whole multi-GB dataset resident for the life of the process.
     def __init__(self) -> None:
         self.delay_booster: Optional[lgb.Booster] = None
@@ -138,6 +144,9 @@ def _ensure_indexes() -> None:
         [("train_number", ASCENDING), ("station_name", ASCENDING), ("planned_arrival_time", ASCENDING)],
         name="train_station_arrival",
     )
+    # Supports latest_event_time's sort-by-planned_arrival_time-alone lookup, which
+    # can't use any of the compound indexes below since none has it as the lead key.
+    collection.create_index([("planned_arrival_time", ASCENDING)], name="planned_arrival_time_only")
     for time_field in ("planned_arrival_time", "planned_departure_time"):
         collection.create_index(
             [("train_number", ASCENDING), (time_field, ASCENDING)], name=f"train_number_{time_field}"
@@ -481,15 +490,20 @@ def predict(req: PredictRequest) -> PredictResponse:
     destination = req.legs[-1].to if req.legs else ""
     route_key = f"{origin} -> {destination}"
 
+    # The source feed only publishes full months, so a live departure time is
+    # normally weeks ahead of the newest ingested row - anchoring recency windows
+    # to it would always find them empty. Anchor to whichever is earlier.
+    latest = latest_event_time(MONGO_URI, MONGO_DATABASE)
+    history_anchor = min(event_time, latest) if latest is not None else event_time
+
     legs = []
     for leg in req.legs:
-        recent_history = query_recent_history(
-            MONGO_URI, MONGO_DATABASE, event_time, req.trainNumber, origin, destination, leg.to
+        history_features = history_stats(
+            MONGO_URI, MONGO_DATABASE, history_anchor, req.trainNumber, origin, destination, leg.to
         )
         features = snapshot_features(
-            recent_history,
+            history_features,
             event_time=event_time,
-            train_number=req.trainNumber,
             train_type=req.trainType or "unknown",
             route_key=route_key,
             station_key=leg.to,

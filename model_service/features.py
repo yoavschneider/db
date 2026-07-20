@@ -7,6 +7,7 @@ and there is no risk of using future information to predict the past.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Callable, Optional
 
@@ -252,44 +253,116 @@ def add_rolling_history_features(frame: pd.DataFrame, on_progress: Optional[Call
     return indexed.reset_index().drop(columns="_row_id")
 
 
-def query_recent_history(
+def latest_event_time(mongo_uri: str, mongo_database: str) -> Optional[pd.Timestamp]:
+    """The most recent planned_arrival_time actually ingested - used to anchor
+    serving-time recency windows instead of wall-clock now (see snapshot_features)."""
+    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=2000)
+    doc = client[mongo_database]["train_stop_events"].find_one(
+        {}, {"_id": 0, "planned_arrival_time": 1}, sort=[("planned_arrival_time", -1)]
+    )
+    return pd.Timestamp(doc["planned_arrival_time"]) if doc else None
+
+
+def history_stats(
     mongo_uri: str,
     mongo_database: str,
-    event_time: pd.Timestamp,
+    history_anchor: pd.Timestamp,
     train_number: str,
     origin_station: str,
     destination_station: str,
     station_key: str,
-) -> pd.DataFrame:
-    """The narrow slice of train_stop_events snapshot_features actually needs for one
-    prediction: rows in the widest (90d) window before event_time that share this
-    train/route/station. Queried fresh from Mongo per request instead of scanning a
-    fully-loaded, memory-heavy in-process history frame - serving shouldn't have to
-    pay for the whole dataset training needs."""
-    window_start = (event_time - _WINDOWS[-1][1]).to_pydatetime()
-    cutoff = event_time.to_pydatetime()
-    time_fields = ["planned_arrival_time", "planned_departure_time"]
-    identity_clauses = [
-        {"train_number": train_number},
-        {"origin_station": origin_station, "destination_station": destination_station},
-        {"station_id": station_key},
-        {"station_name": station_key},
-    ]
-    # ponytail: {$and: [{$or: time}, {$or: identity}]} can't be served by any single
-    # index and forces a full collection scan on this 30M+ row collection. Flattening
-    # to a top-level $or of (time AND identity) pairs is the same predicate, but each
-    # branch is a plain compound-index lookup that Mongo can union efficiently.
-    query = {
-        "$or": [
-            {time_field: {"$gte": window_start, "$lt": cutoff}, **identity_clause}
-            for time_field in time_fields
-            for identity_clause in identity_clauses
-        ]
+) -> dict:
+    """The train/route/station recency-window aggregates snapshot_features needs for
+    one live prediction, computed server-side via $group instead of shipping every
+    matching row to Python. A "does this train stop here" match is scoped to one
+    train, but "does any train stop at this station" isn't - for a busy hub that can
+    be tens of thousands of rows over 90 days, and pulling them all just to average
+    a number is needless network+decode cost (and, with a single shared row cap
+    across dimensions, risks that high-volume station rows crowd out the much
+    smaller train/route matches the model actually weights most heavily)."""
+    cutoff = history_anchor.to_pydatetime()
+    widest = _WINDOWS[-1][1]
+    identities = {
+        "train": {"train_number": train_number},
+        "route": {"origin_station": origin_station, "destination_station": destination_station},
+        # station_key mirrors canonicalize()'s station_key column (station_id, falling
+        # back to station_name) - matched by name here since a plain display name is
+        # what serving actually has for a leg's stop.
+        "station": {"station_name": station_key},
     }
-    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=2000)
-    projection = {"_id": 0, **{field: 1 for field in _TRAINING_FIELDS}}
-    docs = list(client[mongo_database]["train_stop_events"].find(query, projection))
-    return canonicalize(pd.DataFrame(docs, columns=_TRAINING_FIELDS))
+
+    def query_one(identity: dict) -> dict:
+        # A single $match scoped to the widest (90d) window, then bucket 7d/30d/90d
+        # in one $group pass - 30d and 7d are subsets of it, so there's no need to
+        # re-scan the collection per window. Plain aggregate(), not $facet: wrapping
+        # these in one $facet measurably lost per-branch index selection and turned
+        # into a multi-minute scan; separate calls (run concurrently below) kept the
+        # fast, index-backed plan a standalone aggregate gets.
+        window_start = (history_anchor - widest).to_pydatetime()
+        bounds = {label: (history_anchor - delta).to_pydatetime() for label, delta in _WINDOWS}
+        pipeline = [
+            {
+                "$match": {
+                    "$and": [
+                        {
+                            "$or": [
+                                {"planned_arrival_time": {"$gte": window_start, "$lt": cutoff}},
+                                {"planned_departure_time": {"$gte": window_start, "$lt": cutoff}},
+                            ]
+                        },
+                        identity,
+                    ]
+                }
+            },
+            {
+                "$project": {
+                    "cancelled": 1,
+                    "event_time": {"$ifNull": ["$planned_arrival_time", "$planned_departure_time"]},
+                    "delay": {
+                        "$cond": [
+                            {"$eq": ["$cancelled", 1]},
+                            None,
+                            {"$divide": [{"$subtract": ["$actual_arrival_time", "$planned_arrival_time"]}, 60000]},
+                        ]
+                    },
+                }
+            },
+            {
+                "$group": {
+                    "_id": None,
+                    **{
+                        f"mean_{label}": {"$avg": {"$cond": [{"$gte": ["$event_time", bound]}, "$delay", None]}}
+                        for label, bound in bounds.items()
+                    },
+                    "std_30d": {"$stdDevSamp": {"$cond": [{"$gte": ["$event_time", bounds["30d"]]}, "$delay", None]}},
+                    "cancel_rate_30d": {
+                        "$avg": {
+                            "$cond": [
+                                {"$gte": ["$event_time", bounds["30d"]]},
+                                {"$cond": [{"$eq": ["$cancelled", 1]}, 1, 0]},
+                                None,
+                            ]
+                        }
+                    },
+                }
+            },
+        ]
+        client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
+        rows = list(client[mongo_database]["train_stop_events"].aggregate(pipeline))
+        return rows[0] if rows else {}
+
+    with ThreadPoolExecutor(max_workers=len(identities)) as pool:
+        futures = {prefix: pool.submit(query_one, identity) for prefix, identity in identities.items()}
+        stats_by_dimension = {prefix: future.result() for prefix, future in futures.items()}
+
+    features: dict = {}
+    for label, _ in _WINDOWS:
+        for prefix in identities:
+            features[f"{prefix}_delay_mean_{label}"] = stats_by_dimension[prefix].get(f"mean_{label}")
+            if label == "30d":
+                features[f"{prefix}_delay_std_{label}"] = stats_by_dimension[prefix].get("std_30d")
+    features["route_cancel_rate_30d"] = stats_by_dimension["route"].get("cancel_rate_30d")
+    return features
 
 
 def query_arrival_window(
@@ -319,33 +392,19 @@ def query_arrival_window(
 
 
 def snapshot_features(
-    history: pd.DataFrame,
+    history_features: dict,
     event_time: pd.Timestamp,
-    train_number: str,
     train_type: str,
     route_key: str,
     station_key: str,
     stop_sequence: int = 0,
 ) -> dict:
-    """Same aggregates as add_rolling_history_features, computed for one live query."""
-    past = history[history["event_time"] < event_time]
-
-    features: dict = {}
-    for label, delta in _WINDOWS:
-        window_df = past[past["event_time"] >= event_time - delta]
-        for col, value, prefix in [
-            ("train_number", train_number, "train"),
-            ("route_key", route_key, "route"),
-            ("station_key", station_key, "station"),
-        ]:
-            subset = window_df.loc[window_df[col] == value, "arrival_delay_min"]
-            features[f"{prefix}_delay_mean_{label}"] = subset.mean() if len(subset) else None
-            if label == "30d":
-                features[f"{prefix}_delay_std_{label}"] = subset.std() if len(subset) > 1 else None
-        if label == "30d":
-            route_cancel = window_df.loc[window_df["route_key"] == route_key, "cancelled"]
-            features["route_cancel_rate_30d"] = route_cancel.mean() if len(route_cancel) else None
-
+    """Merges history_stats' recency-window aggregates with the calendar/categorical
+    fields for one live prediction. event_time drives the calendar features (actual
+    departure time); history_stats is computed against history_anchor separately,
+    since the source feed only publishes full months and a live departure time is
+    normally weeks ahead of the newest ingested row."""
+    features: dict = dict(history_features)
     features.update(schedule_scalar_features(event_time))
     features["train_type"] = train_type
     features["route_key"] = route_key
