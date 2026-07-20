@@ -50,10 +50,11 @@ function baseUrl() {
 
 async function fetchJSON(path, options) {
   const response = await fetch(`${baseUrl()}${path}`, options);
+  const body = await response.json().catch(() => null);
   if (!response.ok && response.status !== 409) {
-    throw new Error(`${path} failed: ${response.status}`);
+    throw new Error(body?.detail || body?.error || `${path} failed: ${response.status}`);
   }
-  return response.json();
+  return body;
 }
 
 async function refreshCalls() {

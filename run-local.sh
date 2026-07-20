@@ -36,12 +36,6 @@ wait_for_model_service() {
   exit 1
 }
 
-train_model() {
-  curl -fsS -X POST "http://localhost:${MODEL_PORT}/train" \
-    -H "Content-Type: application/json" -d '{}' >/dev/null
-  printf 'Trained delay/cancellation models from the sample dataset.\n'
-}
-
 wait_for_backend() {
   local attempt
   for attempt in {1..20}; do
@@ -106,13 +100,16 @@ Useful commands:
 First run only, to preload the sample dataset into Mongo (skip this if you
 already fetched real data via the admin page - it would overwrite it):
   docker compose run --rm mongo-seed
+
+To train the delay/cancellation models, run it on the host instead of
+in-container (avoids OOM-killing model-service on real-sized datasets):
+  scripts/train_local.sh
 EOF
 }
 
 package_firefox_extension
 docker compose up -d --build mongo model-service backend landing-page
 wait_for_model_service
-train_model
 wait_for_backend
 wait_for_landing_page
 print_instructions

@@ -18,7 +18,6 @@ from pymongo import ASCENDING, MongoClient
 from pymongo.errors import BulkWriteError
 
 from model_service.features import FEATURE_COLUMNS, query_arrival_window, query_recent_history, snapshot_features
-from model_service.train import train_models
 from scripts.fetch_deutsche_bahn_data import HF_REPO, to_train_stop_events
 
 MODEL_DIR = os.getenv("MODEL_DIR", "model_service/models")
@@ -170,34 +169,16 @@ def health() -> dict:
     return {"status": "ok", "modelReady": state.ready}
 
 
-def _run_training(model_dir: str) -> None:
-    try:
-        train_status.update(state="running", progress=0, error=None, logs=[])
-        _log(train_status, 0, "starting training")
-        metrics = train_models(
-            model_dir,
-            mongo_uri=MONGO_URI,
-            mongo_database=MONGO_DATABASE,
-            on_progress=lambda progress, message: _log(train_status, progress, message),
-        )
-        state.load(model_dir)
-        train_status["state"] = "done"
-        train_status["metrics"] = metrics
-        _log(train_status, 100, "done")
-    except Exception as error:  # noqa: BLE001 - surface any training failure to the admin UI
-        train_status["state"] = "error"
-        train_status["error"] = str(error)
-        _log(train_status, train_status["progress"], f"error: {error}")
-
-
 @app.post("/train")
 def train(req: TrainRequest) -> dict:
-    if train_status["state"] == "running":
-        raise HTTPException(status_code=409, detail="Training already in progress")
-
-    model_dir = req.modelDir or MODEL_DIR
-    threading.Thread(target=_run_training, args=(model_dir,), daemon=True).start()
-    return {"status": "started"}
+    # ponytail: in-container training loads the full history (30M+ rows) and reliably
+    # OOM-kills this container under the Docker VM's memory cap. Until that's fixed,
+    # training only happens on the host via scripts/train_local.sh, which runs the same
+    # model_service.train module as a CLI and copies the result in.
+    raise HTTPException(
+        status_code=400,
+        detail="In-container training is disabled (it OOMs the container). Run scripts/train_local.sh instead.",
+    )
 
 
 @app.get("/train/status")
