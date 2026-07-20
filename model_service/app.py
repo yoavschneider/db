@@ -114,6 +114,8 @@ class ModelState:
     # neither needs the whole multi-GB dataset resident for the life of the process.
     def __init__(self) -> None:
         self.delay_booster: Optional[lgb.Booster] = None
+        self.delay_p10_booster: Optional[lgb.Booster] = None
+        self.delay_p90_booster: Optional[lgb.Booster] = None
         self.cancel_booster: Optional[lgb.Booster] = None
         self.category_maps: dict = {}
 
@@ -130,6 +132,14 @@ class ModelState:
             self.delay_booster = lgb.Booster(model_file=str(delay_model_path))
             self.cancel_booster = lgb.Booster(model_file=str(cancel_model_path))
             self.category_maps = json.loads(category_maps_path.read_text(encoding="utf-8"))
+
+            # ponytail: optional so model dirs trained before the quantile heads existed still
+            # load - estimate_leg falls back to the old std-dev spread when these are None.
+            p10_path = model_path / "delay_minutes_p10_model.txt"
+            p90_path = model_path / "delay_minutes_p90_model.txt"
+            if p10_path.exists() and p90_path.exists():
+                self.delay_p10_booster = lgb.Booster(model_file=str(p10_path))
+                self.delay_p90_booster = lgb.Booster(model_file=str(p90_path))
 
 
 state = ModelState()
@@ -194,6 +204,32 @@ def _startup() -> None:
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok", "modelReady": state.ready}
+
+
+# ponytail: poller runs every 10 min; call it stale (probably down/misconfigured)
+# once it's been silent for 3x that, rather than tracking its schedule exactly.
+_POLLER_STALE_AFTER = timedelta(minutes=30)
+
+
+@app.get("/poller/status")
+def poller_status() -> dict:
+    try:
+        client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=1000)
+        doc = client[MONGO_DATABASE]["poller_status"].find_one({"_id": "db_timetables_poller"})
+    except Exception as error:  # noqa: BLE001 - surface as "unknown", not a 500
+        return {"state": "unknown", "error": str(error)}
+
+    if doc is None:
+        return {"state": "never_run"}
+
+    last_run_at = doc["last_run_at"]
+    stale = datetime.now(UTC).replace(tzinfo=None) - last_run_at > _POLLER_STALE_AFTER
+    return {
+        "state": "stale" if stale else ("ok" if doc.get("ok") else "errors"),
+        "lastRunAt": last_run_at.isoformat(),
+        "stationCount": doc.get("station_count"),
+        "errors": doc.get("errors") or [],
+    }
 
 
 @app.post("/train")
@@ -595,9 +631,16 @@ def estimate_leg(leg: Leg, features: dict) -> LegEstimate:
     delay_point = max(float(state.delay_booster.predict(row)[0]), 0.0)
     cancellation_probability = float(state.cancel_booster.predict(row)[0])
 
-    spread = features.get("route_delay_std_30d") or features.get("station_delay_std_30d") or DEFAULT_DELAY_SPREAD
-    delay_low = max(round(delay_point - spread), 0)
-    delay_high = round(delay_point + spread)
+    if state.delay_p10_booster is not None and state.delay_p90_booster is not None:
+        # Quantile predictions straight from the real (right-skewed) delay distribution, not a
+        # symmetric mean +/- std-dev band - captures worst-reasonable-case tail risk instead of
+        # just widening around the average.
+        delay_low = max(round(float(state.delay_p10_booster.predict(row)[0])), 0)
+        delay_high = max(round(float(state.delay_p90_booster.predict(row)[0])), delay_low, round(delay_point))
+    else:
+        spread = features.get("route_delay_std_30d") or features.get("station_delay_std_30d") or DEFAULT_DELAY_SPREAD
+        delay_low = max(round(delay_point - spread), 0)
+        delay_high = round(delay_point + spread)
 
     return LegEstimate(
         from_=leg.from_,

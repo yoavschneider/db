@@ -21,6 +21,7 @@ func NewHandler(delayService *delay.Service) *Handler {
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/health", h.handleHealth)
 	mux.HandleFunc("/api/v1/estimate", h.handleEstimate)
+	mux.HandleFunc("/api/v1/estimate-itinerary", h.handleEstimateItinerary)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -57,6 +58,43 @@ func (h *Handler) handleEstimate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, estimate)
+}
+
+func (h *Handler) handleEstimateItinerary(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		writeNoContent(w)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+
+	var req model.ItineraryRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+
+	if err := validateItinerary(req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, h.delayService.EstimateItinerary(req))
+}
+
+func validateItinerary(req model.ItineraryRequest) error {
+	if len(req.Legs) == 0 {
+		return errors.New("at least one leg is required")
+	}
+	for _, leg := range req.Legs {
+		if leg.From == "" || leg.To == "" {
+			return errors.New("every leg must include from and to")
+		}
+	}
+	return nil
 }
 
 func validate(req model.EstimateRequest) error {

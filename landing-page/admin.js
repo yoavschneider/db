@@ -10,7 +10,9 @@ const elements = {
   fetchLog: document.querySelector("#fetch-log"),
   fetchButton: document.querySelector("#fetch-button"),
   callsTable: document.querySelector("#calls-table"),
-  riskLinesTable: document.querySelector("#risk-lines-table")
+  riskLinesTable: document.querySelector("#risk-lines-table"),
+  pollerStatus: document.querySelector("#poller-status"),
+  pollerDot: document.querySelector("#poller-dot")
 };
 
 urlInput.value = localStorage.getItem("modelServiceUrl") || urlInput.value;
@@ -210,12 +212,38 @@ function escapeHTML(value) {
     .replaceAll("'", "&#39;");
 }
 
+async function refreshPollerStatus() {
+  try {
+    const status = await fetchJSON("/poller/status");
+    const dotClass = status.state === "ok" ? "ok" : status.state === "never_run" ? "" : "warn";
+    elements.pollerDot.className = `status-dot ${dotClass}`;
+    if (status.state === "never_run") {
+      elements.pollerStatus.innerHTML = `<span>Never run yet (check DB_CLIENT_ID / DB_API_KEY / DB_TIMETABLES_STATIONS are set).</span>`;
+    } else if (status.state === "unknown") {
+      elements.pollerStatus.innerHTML = `<span class="error">${escapeHTML(status.error)}</span>`;
+    } else {
+      elements.pollerStatus.innerHTML = `
+        <div><span>State</span><strong>${escapeHTML(status.state)}</strong></div>
+        <div><span>Last run</span><strong>${formatDate(status.lastRunAt)}</strong></div>
+        <div><span>Stations</span><strong>${status.stationCount ?? "--"}</strong></div>
+        ${status.errors?.length ? `<div><span>Errors</span><strong class="error">${status.errors.length}</strong></div>` : ""}
+      `;
+    }
+  } catch (error) {
+    elements.pollerDot.className = "status-dot warn";
+    elements.pollerStatus.innerHTML = `<span class="error">${escapeHTML(error.message)}</span>`;
+  } finally {
+    setTimeout(refreshPollerStatus, 30000);
+  }
+}
+
 function refreshAll() {
   refreshCalls();
   refreshRiskLines();
   refreshAccuracy();
   pollTrainingStatus();
   pollFetchStatus();
+  refreshPollerStatus();
 }
 
 refreshAll();

@@ -61,6 +61,20 @@ services:
       timeout: 5s
       retries: 20
 
+  db-timetables-poller:
+    build:
+      context: ./services/db-timetables-poller
+    environment:
+      MONGO_URI: mongodb://mongo:27017
+      MONGO_DATABASE: db_risk_factor
+      DB_CLIENT_ID: ${DB_CLIENT_ID:-}
+      DB_API_KEY: ${DB_API_KEY:-}
+      DB_TIMETABLES_STATIONS: ${DB_TIMETABLES_STATIONS:-}
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+
   backend:
     build:
       context: ./backend

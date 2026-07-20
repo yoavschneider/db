@@ -47,7 +47,7 @@ def chronological_split(frame: pd.DataFrame, valid_fraction: float = 0.2) -> tup
     return sorted_frame.iloc[:split].copy(), sorted_frame.iloc[split:].copy()
 
 
-def train_booster(x: pd.DataFrame, y: pd.Series, objective: str) -> lgb.Booster:
+def train_booster(x: pd.DataFrame, y: pd.Series, objective: str, alpha: Optional[float] = None) -> lgb.Booster:
     dataset = lgb.Dataset(x, label=y, categorical_feature=CATEGORICAL_INDICES, free_raw_data=False)
     params = {
         "objective": objective,
@@ -55,6 +55,8 @@ def train_booster(x: pd.DataFrame, y: pd.Series, objective: str) -> lgb.Booster:
         "min_child_samples": 5,
         "verbose": -1,
     }
+    if alpha is not None:
+        params["alpha"] = alpha
     return lgb.train(params, dataset, num_boost_round=300)
 
 
@@ -83,7 +85,18 @@ def train_models(
     report(30, "training delay model")
     delay_train = train_frame[train_frame["cancelled"] == 0].dropna(subset=["arrival_delay_min"])
     delay_valid = valid_frame[valid_frame["cancelled"] == 0].dropna(subset=["arrival_delay_min"])
-    delay_booster = train_booster(matrix_for(delay_train, category_maps), delay_train["arrival_delay_min"], "regression")
+    delay_x = matrix_for(delay_train, category_maps)
+    delay_y = delay_train["arrival_delay_min"]
+    delay_booster = train_booster(delay_x, delay_y, "regression")
+
+    # Worst-reasonable-delay (delayMinutesHigh) used to be mean + a std-dev spread, which badly
+    # underestimates real delay distributions: they're right-skewed (long tail of big delays),
+    # not the symmetric bell curve a std-dev band assumes. A quantile model trained directly on
+    # "how bad is the 90th-percentile outcome" captures that tail instead of guessing it from
+    # variance. p10 for the low bound too, so both ends come from the same real distribution.
+    report(45, "training worst-case delay quantile models")
+    p10_booster = train_booster(delay_x, delay_y, "quantile", alpha=0.1)
+    p90_booster = train_booster(delay_x, delay_y, "quantile", alpha=0.9)
 
     report(60, "training cancellation model")
     cancel_booster = train_booster(matrix_for(train_frame, category_maps), train_frame["cancelled"], "binary")
@@ -91,6 +104,7 @@ def train_models(
     report(85, "evaluating")
     metrics = {
         "delay_minutes": evaluate_regression(delay_booster, delay_valid, category_maps),
+        "delay_minutes_p90": evaluate_quantile(p90_booster, delay_valid, category_maps, alpha=0.9),
         "cancellation": evaluate_classification(cancel_booster, valid_frame, category_maps),
         "train_rows": len(train_frame),
         "valid_rows": len(valid_frame),
@@ -100,6 +114,8 @@ def train_models(
     out_dir = Path(model_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     delay_booster.save_model(str(out_dir / "delay_minutes_model.txt"))
+    p10_booster.save_model(str(out_dir / "delay_minutes_p10_model.txt"))
+    p90_booster.save_model(str(out_dir / "delay_minutes_p90_model.txt"))
     cancel_booster.save_model(str(out_dir / "cancellation_model.txt"))
     (out_dir / "category_maps.json").write_text(json.dumps(category_maps, indent=2), encoding="utf-8")
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
@@ -115,6 +131,22 @@ def evaluate_regression(booster: lgb.Booster, valid_frame: pd.DataFrame, categor
         "rows": len(valid_frame),
         "mae_min": round(float((prediction - valid_frame["arrival_delay_min"]).abs().mean()), 2),
         "mean_abs_delay_min": round(float(valid_frame["arrival_delay_min"].abs().mean()), 2),
+    }
+
+
+def evaluate_quantile(booster: lgb.Booster, valid_frame: pd.DataFrame, category_maps: dict, alpha: float) -> dict:
+    """Coverage should land near `alpha` (e.g. ~90% of actual delays at/below the p90
+    prediction) - far off that means the quantile head isn't tracking the real tail."""
+    if valid_frame.empty:
+        return {"rows": 0}
+    prediction = booster.predict(matrix_for(valid_frame, category_maps))
+    actual = valid_frame["arrival_delay_min"].to_numpy()
+    diff = actual - prediction
+    pinball = ((alpha * diff) * (diff >= 0) + ((alpha - 1) * diff) * (diff < 0)).mean()
+    return {
+        "rows": len(valid_frame),
+        "coverage": round(float((actual <= prediction).mean()), 4),
+        "pinball_loss": round(float(pinball), 3),
     }
 
 

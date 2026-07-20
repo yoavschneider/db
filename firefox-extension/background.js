@@ -1,17 +1,22 @@
-const API_URL = "http://127.0.0.1:8080/api/v1/estimate";
+const API_BASE = "http://127.0.0.1:8080/api/v1";
+const ENDPOINTS = {
+  "estimate-delay": { url: `${API_BASE}/estimate`, payloadKey: "journey" },
+  "estimate-itinerary": { url: `${API_BASE}/estimate-itinerary`, payloadKey: "itinerary" }
+};
 
 browser.runtime.onMessage.addListener(async (message) => {
-  if (!message || message.type !== "estimate-delay") {
+  const endpoint = message && ENDPOINTS[message.type];
+  if (!endpoint) {
     return undefined;
   }
 
   try {
-    const response = await fetch(API_URL, {
+    const response = await fetch(endpoint.url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json"
       },
-      body: JSON.stringify(message.journey)
+      body: JSON.stringify(message[endpoint.payloadKey])
     });
 
     if (!response.ok) {

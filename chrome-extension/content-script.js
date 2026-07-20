@@ -1,0 +1,1 @@
+../firefox-extension/content-script.js

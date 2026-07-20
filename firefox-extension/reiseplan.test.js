@@ -1,0 +1,67 @@
+const assert = require("assert");
+const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText } = require("./content-script.js");
+
+// Real per-leg data as scraped from bahn.de's Reiseplan panel for Berlin -> Köln -> Bruxelles -> Lyon
+// (.verbindungs-abschnitt elements; chipText comes from the <ri-transport-chip> shadow root).
+const ABSCHNITT_DATA = [
+  {
+    departureTime: "15:04",
+    departureTimeTarget: { id: "dep0" },
+    arrivalTime: "20:09",
+    arrivalTimeTarget: { id: "arr0" },
+    from: "Berlin Hbf",
+    to: "Köln Hbf",
+    transferText: "53min",
+    chipText: "ICE 556nach Köln Hbf"
+  },
+  {
+    departureTime: "21:02",
+    departureTimeTarget: { id: "dep1" },
+    arrivalTime: "23:54",
+    arrivalTimeTarget: { id: "arr1" },
+    from: "Köln Hbf",
+    to: "Bruxelles Midi",
+    transferText: "6h 33min",
+    chipText: "ICE 318nach Bruxelles Midi"
+  },
+  {
+    departureTime: "06:27",
+    departureTimeTarget: { id: "dep2" },
+    arrivalTime: "10:28",
+    arrivalTimeTarget: { id: "arr2" },
+    from: "Bruxelles Midi",
+    to: "Lyon Part Dieu",
+    transferText: null,
+    chipText: "TGV 9810"
+  }
+];
+
+{
+  const legs = legsFromAbschnittData(ABSCHNITT_DATA);
+
+  assert.strictEqual(legs.length, 3);
+
+  assert.strictEqual(legs[0].trainNumber, "ICE 556");
+  assert.strictEqual(legs[0].transferMinutes, 53);
+  assert.strictEqual(legs[0].from, "Berlin Hbf");
+  assert.strictEqual(legs[0].to, "Köln Hbf");
+
+  assert.strictEqual(legs[1].trainNumber, "ICE 318");
+  assert.strictEqual(legs[1].transferMinutes, 6 * 60 + 33);
+
+  // TGV is not a DB type prefix -> no prediction possible for this leg.
+  assert.strictEqual(legs[2].trainNumber, null);
+  assert.strictEqual(legs[2].transferMinutes, undefined, "no transfer after the last leg");
+}
+
+assert.strictEqual(parseDurationMinutes("53min"), 53);
+assert.strictEqual(parseDurationMinutes("6h 33min"), 393);
+assert.strictEqual(parseDurationMinutes("4h 1min"), 241);
+assert.strictEqual(parseDurationMinutes(""), undefined);
+
+assert.strictEqual(dbTrainNumberFromChipText("ICE 556nach Köln Hbf"), "ICE 556");
+assert.strictEqual(dbTrainNumberFromChipText("TGV 9810"), null);
+assert.strictEqual(dbTrainNumberFromChipText("IC 844nach Bruxelles Midi"), "IC 844");
+assert.strictEqual(dbTrainNumberFromChipText(null), null);
+
+console.log("reiseplan.test.js: all assertions passed");

@@ -18,6 +18,15 @@
   color: #c62828;
 }
 
+.bahn-delay-overlay__time-hint--no-data,
+.bahn-delay-overlay__time-hint--risk-unknown {
+  color: #6b7280;
+}
+
+.bahn-delay-overlay__time-hint--risk-tight {
+  color: #a46100;
+}
+
 .bahn-delay-overlay__estimated-time--on-time {
   color: #16803c;
 }

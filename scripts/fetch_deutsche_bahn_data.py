@@ -74,7 +74,10 @@ def to_train_stop_events(raw: pd.DataFrame) -> pd.DataFrame:
             "cancelled": frame["is_canceled"].fillna(False).astype(int),
         }
     )
-    return out.dropna(subset=["train_id", "planned_arrival_time"])
+    out = out.dropna(subset=["train_id", "planned_arrival_time"])
+    # ponytail: upstream occasionally repeats the exact same stop (same ride/station/sequence)
+    # verbatim, which collides with Mongo's unique service_train_station_stop index on import.
+    return out.drop_duplicates(subset=["service_date", "train_id", "station_id", "stop_sequence"])
 
 
 def main() -> None:

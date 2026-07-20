@@ -1,4 +1,8 @@
 (function () {
+  // ponytail: Chrome has no `browser` global; chrome.runtime.sendMessage without a
+  // callback already returns a promise (Chrome 99+), so this shim is enough to run
+  // this same file unmodified in the chrome-extension/ copy.
+  const browser = globalThis.browser || globalThis.chrome;
   const CARD_SELECTOR = "section, article, li, div";
   const MAX_CARD_TEXT_LENGTH = 8000;
   const MAX_CARDS = 8;
@@ -27,7 +31,8 @@
 
       card.dataset.delayOverlayProcessed = "true";
 
-      const existingEstimate = estimatesByTrain.get(journey.trainNumber);
+      const key = canonicalTrainNumber(journey.trainNumber);
+      const existingEstimate = estimatesByTrain.get(key);
       if (existingEstimate) {
         applyEstimateToTrain(journey.trainNumber, existingEstimate);
         continue;
@@ -42,9 +47,31 @@
       }
     }
 
-    for (const [trainNumber, estimate] of estimatesByTrain) {
+    for (const [, { trainNumber, estimate }] of estimatesByTrain) {
       applyEstimateToTrain(trainNumber, estimate);
     }
+
+    const reiseplanCards = findReiseplanCards();
+    console.debug("[bahn-delay-overlay] scan found", reiseplanCards.length, "reiseplan card(s)");
+    for (const card of reiseplanCards) {
+      if (card.dataset.delayOverlayProcessed === "true") {
+        continue;
+      }
+      card.dataset.delayOverlayProcessed = "true";
+      try {
+        await handleReiseplanCard(card);
+      } catch (error) {
+        console.error("[bahn-delay-overlay] reiseplan card processing failed", error);
+      }
+    }
+  }
+
+  // ponytail: the collapsed summary card and the expanded Reiseplan panel are
+  // separate, non-nested DOM elements that can render the same train number
+  // with different whitespace/casing - normalize before using it as a cache
+  // key, or the mismatch causes a duplicate /api/v1/estimate request.
+  function canonicalTrainNumber(raw) {
+    return (raw || "").replace(/\s+/g, "").toUpperCase();
   }
 
   function findJourneyCards() {
@@ -103,6 +130,186 @@
       departureTime: departureTimeFromMatch(timeMatches[0]),
       legs: [{ from: departure, to: destination }]
     };
+  }
+
+  // bahn.de renders the Reiseplan detail panel with stable BEM-style classes, one
+  // ".verbindungs-abschnitt" per leg. The train number lives inside a "<ri-transport-chip>"
+  // web component's shadow root (not in light-DOM text at all), hence .shadowRoot.textContent.
+  function findReiseplanCards() {
+    return Array.from(document.querySelectorAll(".reise-details__infos")).slice(0, MAX_CARDS);
+  }
+
+  function parseReiseplanLegs(card) {
+    const abschnittData = Array.from(card.querySelectorAll(".verbindungs-abschnitt")).map((el) => {
+      const departureTimeTarget = el.querySelector(".verbindungs-halt__zeit-abfahrt");
+      const arrivalTimeTarget = el.querySelector(".verbindungs-halt__zeit-ankunft");
+      const stationNames = Array.from(el.querySelectorAll(".verbindungs-halt-bahnhofsinfos__name")).map(
+        (n) => normalize(n.textContent)
+      );
+      const transferEl = el.querySelector(".verbindungs-fussweg__umstiegszeit");
+      const chip = el.querySelector("ri-transport-chip.ZugnummerLabel");
+
+      return {
+        departureTime: normalize(departureTimeTarget && departureTimeTarget.textContent),
+        departureTimeTarget,
+        arrivalTime: normalize(arrivalTimeTarget && arrivalTimeTarget.textContent),
+        arrivalTimeTarget,
+        from: stationNames[0] || null,
+        to: stationNames[1] || null,
+        transferText: transferEl ? normalize(transferEl.textContent) : null,
+        chipText: chip && chip.shadowRoot ? normalize(chip.shadowRoot.textContent) : null
+      };
+    });
+
+    return legsFromAbschnittData(abschnittData);
+  }
+
+  // Pure core of parseReiseplanLegs, split out so it's testable without a DOM.
+  function legsFromAbschnittData(abschnittData) {
+    return abschnittData.map((leg) => ({
+      departureTime: leg.departureTime,
+      departureTimeTarget: leg.departureTimeTarget,
+      arrivalTime: leg.arrivalTime,
+      arrivalTimeTarget: leg.arrivalTimeTarget,
+      from: leg.from,
+      to: leg.to,
+      transferMinutes: leg.transferText ? parseDurationMinutes(leg.transferText) : undefined,
+      trainNumber: dbTrainNumberFromChipText(leg.chipText)
+    }));
+  }
+
+  function parseDurationMinutes(text) {
+    const match = (text || "").match(/^(?:(\d+)\s*h\s*)?(\d+)\s*min/i);
+    if (!match) {
+      return undefined;
+    }
+    return (match[1] ? Number(match[1]) * 60 : 0) + Number(match[2]);
+  }
+
+  // The chip's shadow text is "ICE 556nach Köln Hbf" (no separating space) or just "TGV 9810"
+  // for the final leg - only the leading "<Type> <number>" token is the train number. Non-DB
+  // operators (Thalys/Eurostar/TGV/...) don't match a DB type prefix and come back null.
+  function dbTrainNumberFromChipText(text) {
+    const match = (text || "").match(/^([A-Za-z]+)\s?(\d{1,5})/);
+    if (!match || !/^(ICE|IC|EC|RE|RB|S)$/i.test(match[1])) {
+      return null;
+    }
+    return `${match[1]} ${match[2]}`;
+  }
+
+  // All prediction and connection-risk logic lives in the backend (POST /api/v1/estimate-itinerary);
+  // this only turns its response into DOM markers.
+  async function handleReiseplanCard(card) {
+    const legs = parseReiseplanLegs(card);
+    const copy = getCopy();
+
+    let response;
+    try {
+      response = await fetchItineraryEstimate(legs);
+    } catch (error) {
+      console.error("[bahn-delay-overlay] itinerary estimate failed", error);
+      for (const leg of legs) {
+        for (const target of [leg.departureTimeTarget, leg.arrivalTimeTarget]) {
+          appendMarker(target, "bahn-delay-overlay__time-hint--no-data", copy.unavailableMarker, `${copy.unavailable}\n${error.message}`);
+        }
+      }
+      return;
+    }
+
+    legs.forEach((leg, i) => annotateLeg(leg, response.legs[i], copy));
+    for (const connection of response.connections || []) {
+      annotateConnectionRisk(legs[connection.afterLegIndex], connection, copy);
+    }
+  }
+
+  function annotateLeg(leg, legResult, copy) {
+    if (!legResult) {
+      return;
+    }
+    if (!leg.trainNumber) {
+      for (const target of [leg.departureTimeTarget, leg.arrivalTimeTarget]) {
+        appendMarker(target, "bahn-delay-overlay__time-hint--no-data", copy.unavailableMarker, copy.nonDbLeg);
+      }
+      return;
+    }
+
+    const total = typeof legResult.estimatedDelayMinutes === "number" ? legResult.estimatedDelayMinutes : null;
+    const hint = total === null
+      ? copy.noData
+      : `${leg.trainNumber}: +${total} ${copy.minute}, ${
+          Math.round((legResult.cancellationProbability || 0) * 100)
+        }% ${copy.cancellationRisk}`;
+
+    for (const target of [leg.departureTimeTarget, leg.arrivalTimeTarget]) {
+      if (!target) {
+        continue;
+      }
+      if (total === null) {
+        appendMarker(target, "bahn-delay-overlay__time-hint--delayed", copy.unavailableMarker, hint);
+      } else {
+        target.dataset.delayOverlayAnnotated = "true";
+        const status = total === 0 ? "on-time" : "delayed";
+        target.classList.add(
+          "bahn-delay-overlay__estimated-time",
+          `bahn-delay-overlay__estimated-time--${status}`,
+          "bahn-delay-overlay__estimated-time--hint"
+        );
+        target.dataset.delayHint = hint;
+        target.setAttribute("aria-label", hint);
+      }
+    }
+  }
+
+  const CONNECTION_RISK_COPY = {
+    unknown: (copy) => ["bahn-delay-overlay__time-hint--risk-unknown", "?", copy.connectionRiskUnknown],
+    high: (copy) => ["bahn-delay-overlay__time-hint--delayed", "⚠", copy.connectionRiskHigh],
+    tight: (copy) => ["bahn-delay-overlay__time-hint--risk-tight", "⚠", copy.connectionRiskTight]
+  };
+
+  function annotateConnectionRisk(leg, connection, copy) {
+    if (!leg) {
+      return;
+    }
+    const marker = CONNECTION_RISK_COPY[connection.risk];
+    if (!marker) {
+      return; // "ok": buffer comfortably covers the predicted delay, nothing to flag
+    }
+    appendMarker(leg.arrivalTimeTarget, ...marker(copy));
+  }
+
+  async function fetchItineraryEstimate(legs) {
+    const payload = {
+      legs: legs.map((leg) => {
+        const { type, number } = leg.trainNumber ? splitTrainNumber(leg.trainNumber) : { type: "", number: "" };
+        return {
+          trainNumber: number,
+          trainType: type,
+          from: leg.from || "",
+          to: leg.to || "",
+          departureTime: departureTimeFromMatch(leg.departureTime),
+          transferMinutes: typeof leg.transferMinutes === "number" ? leg.transferMinutes : null
+        };
+      })
+    };
+
+    const result = await browser.runtime.sendMessage({ type: "estimate-itinerary", itinerary: payload });
+    if (!result || !result.ok) {
+      throw new Error((result && result.error) || "Local backend request failed");
+    }
+    return result.estimate;
+  }
+
+  function appendMarker(target, className, label, hint) {
+    if (!target || !hint) {
+      return;
+    }
+    target.dataset.delayOverlayAnnotated = "true";
+    const span = document.createElement("span");
+    span.className = `bahn-delay-overlay__time-hint ${className}`;
+    span.textContent = ` (${label})`;
+    span.dataset.delayHint = hint;
+    span.setAttribute("aria-label", hint);
+    target.append(span);
   }
 
   function departureTimeFromMatch(hhmm) {
@@ -173,7 +380,10 @@
       typeof leg.estimatedDelayMinutes === "number" ? leg.estimatedDelayMinutes : null
     );
     const renderedEstimate = { hint, legDelays, copy, reimbursementEligible };
-    estimatesByTrain.set(journey.trainNumber, renderedEstimate);
+    estimatesByTrain.set(canonicalTrainNumber(journey.trainNumber), {
+      trainNumber: journey.trainNumber,
+      estimate: renderedEstimate
+    });
     applyEstimateToTrain(journey.trainNumber, renderedEstimate);
   }
 
@@ -350,7 +560,11 @@
         noData: "Keine Daten für diesen Zug/diese Strecke",
         partial: "Teilstrecke ohne Daten",
         reimbursementMarker: "25 % Erstattung",
-        reimbursementHint: "Voraussichtlich mindestens 60 Min. Verspätung am Ziel. Bei Einzelfahrkarten können 25 % des Fahrpreises erstattet werden."
+        reimbursementHint: "Voraussichtlich mindestens 60 Min. Verspätung am Ziel. Bei Einzelfahrkarten können 25 % des Fahrpreises erstattet werden.",
+        nonDbLeg: "Kein DB-Zug erkannt (z. B. Thalys/Eurostar/TGV) – keine Verspätungsprognose verfügbar.",
+        connectionRiskUnknown: "Anschlussrisiko unbekannt: keine Verspätungsdaten für die vorherige Etappe.",
+        connectionRiskHigh: "Anschluss gefährdet: die erwartete Verspätung übersteigt die Umstiegszeit. Der Anschlusszug wartet vermutlich nicht.",
+        connectionRiskTight: "Knapper Anschluss: die erwartete Verspätung lässt kaum Puffer für den Umstieg."
       };
     }
 
@@ -365,7 +579,11 @@
       noData: "No data for this train/route",
       partial: "partial, some legs missing data",
       reimbursementMarker: "25% refund",
-      reimbursementHint: "Expected arrival delay of at least 60 minutes. Single tickets may qualify for a 25% fare refund."
+      reimbursementHint: "Expected arrival delay of at least 60 minutes. Single tickets may qualify for a 25% fare refund.",
+      nonDbLeg: "No DB train detected (e.g. Thalys/Eurostar/TGV) – no delay prediction available.",
+      connectionRiskUnknown: "Connection risk unknown: no delay data for the previous leg.",
+      connectionRiskHigh: "Connection at risk: the expected delay exceeds the transfer time. The connecting train likely won't wait.",
+      connectionRiskTight: "Tight connection: the expected delay leaves little buffer for the transfer."
     };
   }
 
@@ -379,5 +597,11 @@
     )];
   }
 
-  boot();
+  // ponytail: export the pure parsing core for the Node self-check below; browsers never
+  // define `module`, so this never runs there and boot() still fires normally.
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn };
+  } else {
+    boot();
+  }
 })();

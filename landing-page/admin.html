@@ -25,6 +25,9 @@
       .job-log { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; height: 140px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 12px; margin: 10px 0; }
       .job-log div { white-space: pre-wrap; }
       .job-log time { color: var(--muted); margin-right: 8px; }
+      .status-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); vertical-align: middle; }
+      .status-dot.ok { background: #2e9e5b; }
+      .status-dot.warn { background: var(--db-red); }
     </style>
   </head>
   <body>
@@ -66,6 +69,11 @@
         <progress id="training-progress" value="0" max="100"></progress>
         <div class="job-log" id="training-log"></div>
         <p><button id="train-button" type="button">Start training</button></p>
+      </section>
+
+      <section class="admin-card">
+        <h2>DB Timetables poller <span id="poller-dot" class="status-dot"></span></h2>
+        <div class="metrics-row" id="poller-status">Loading...</div>
       </section>
 
       <section class="admin-card">

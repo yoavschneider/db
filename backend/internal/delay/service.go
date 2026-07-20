@@ -88,6 +88,73 @@ func (s *Service) Estimate(req model.EstimateRequest) (model.EstimateResponse, e
 	return toEstimateResponse(req.TrainNumber, parsed), nil
 }
 
+// tightConnectionMinutes is the buffer below which a connection is "tight" rather than clearly
+// fine - not itself at risk of being missed, but close enough to call out.
+const tightConnectionMinutes = 10
+
+// EstimateItinerary predicts each DB leg of a multi-leg journey independently, then flags any
+// transfer whose scheduled buffer may not absorb the preceding leg's predicted delay. Legs with
+// no train number (non-DB operators) and legs whose prediction has no real data are skipped for
+// prediction, and any transfer following one is reported with unknown risk rather than guessed.
+func (s *Service) EstimateItinerary(req model.ItineraryRequest) model.ItineraryResponse {
+	legResults := make([]model.ItineraryLegResult, len(req.Legs))
+
+	for i, leg := range req.Legs {
+		legResults[i] = model.ItineraryLegResult{From: leg.From, To: leg.To, TrainNumber: leg.TrainNumber}
+		if leg.TrainNumber == "" {
+			legResults[i].Explanation = "non-DB operator, no delay prediction available"
+			continue
+		}
+
+		estimate, err := s.Estimate(model.EstimateRequest{
+			TrainNumber:   leg.TrainNumber,
+			TrainType:     leg.TrainType,
+			Departure:     leg.From,
+			Destination:   leg.To,
+			DepartureTime: leg.DepartureTime,
+			Legs:          []model.JourneyLeg{{From: leg.From, To: leg.To}},
+		})
+		if err != nil || len(estimate.Legs) == 0 {
+			legResults[i].Explanation = "estimate unavailable"
+			continue
+		}
+		legResults[i].JourneyLegEstimate = estimate.Legs[0]
+	}
+
+	connections := make([]model.ConnectionRisk, 0, len(req.Legs))
+	for i, leg := range req.Legs {
+		if leg.TransferMinutes == nil {
+			continue
+		}
+		connections = append(connections, connectionRisk(i, *leg.TransferMinutes, legResults[i]))
+	}
+
+	return model.ItineraryResponse{Legs: legResults, Connections: connections}
+}
+
+func connectionRisk(legIndex, transferMinutes int, leg model.ItineraryLegResult) model.ConnectionRisk {
+	risk := model.ConnectionRisk{AfterLegIndex: legIndex, TransferMinutes: transferMinutes, Risk: "unknown"}
+
+	delayHigh := leg.EstimatedDelayMinutesHigh
+	if delayHigh == nil {
+		delayHigh = leg.EstimatedDelayMinutes
+	}
+	if delayHigh == nil {
+		return risk
+	}
+
+	buffer := transferMinutes - *delayHigh
+	switch {
+	case buffer <= 0:
+		risk.Risk = "high"
+	case buffer <= tightConnectionMinutes:
+		risk.Risk = "tight"
+	default:
+		risk.Risk = "ok"
+	}
+	return risk
+}
+
 func toEstimateResponse(trainNumber string, parsed predictResponse) model.EstimateResponse {
 	legEstimates := make([]model.JourneyLegEstimate, 0, len(parsed.Legs))
 	totalDelay := 0
