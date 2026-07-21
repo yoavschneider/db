@@ -52,6 +52,18 @@ const ABSCHNITT_DATA = [
   // TGV is not a DB type prefix -> no prediction possible for this leg.
   assert.strictEqual(legs[2].trainNumber, null);
   assert.strictEqual(legs[2].transferMinutes, undefined, "no transfer after the last leg");
+
+  assert.strictEqual(legs.every((leg) => leg.chipPending === false), true);
+}
+
+// Regression: <ri-transport-chip> hydrates its shadow DOM asynchronously. A chip element
+// that exists but hasn't produced text yet must be flagged pending (retry later), not
+// mistaken for a confirmed non-DB operator (null trainNumber, chipPending false).
+{
+  const pendingLeg = { ...ABSCHNITT_DATA[0], chipText: null, chipPending: true };
+  const legs = legsFromAbschnittData([pendingLeg]);
+  assert.strictEqual(legs[0].trainNumber, null);
+  assert.strictEqual(legs[0].chipPending, true);
 }
 
 assert.strictEqual(parseDurationMinutes("53min"), 53);

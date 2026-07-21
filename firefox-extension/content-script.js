@@ -57,9 +57,13 @@
       if (card.dataset.delayOverlayProcessed === "true") {
         continue;
       }
+      const legs = parseReiseplanLegs(card);
+      if (legs.some((leg) => leg.chipPending)) {
+        continue; // train-number chip hasn't hydrated yet - retry on the next scan tick
+      }
       card.dataset.delayOverlayProcessed = "true";
       try {
-        await handleReiseplanCard(card);
+        await handleReiseplanCard(card, legs);
       } catch (error) {
         console.error("[bahn-delay-overlay] reiseplan card processing failed", error);
       }
@@ -148,6 +152,7 @@
       );
       const transferEl = el.querySelector(".verbindungs-fussweg__umstiegszeit");
       const chip = el.querySelector("ri-transport-chip.ZugnummerLabel");
+      const chipText = chip && chip.shadowRoot ? normalize(chip.shadowRoot.textContent) : null;
 
       return {
         departureTime: normalize(departureTimeTarget && departureTimeTarget.textContent),
@@ -157,7 +162,12 @@
         from: stationNames[0] || null,
         to: stationNames[1] || null,
         transferText: transferEl ? normalize(transferEl.textContent) : null,
-        chipText: chip && chip.shadowRoot ? normalize(chip.shadowRoot.textContent) : null
+        chipText,
+        // <ri-transport-chip> is a web component that hydrates its shadow DOM asynchronously;
+        // a chip element with no text yet just hasn't finished hydrating (retry later), which
+        // is different from a genuinely non-DB leg where the chip text simply won't match a
+        // DB prefix once it's there.
+        chipPending: Boolean(chip) && !chipText
       };
     });
 
@@ -174,7 +184,8 @@
       from: leg.from,
       to: leg.to,
       transferMinutes: leg.transferText ? parseDurationMinutes(leg.transferText) : undefined,
-      trainNumber: dbTrainNumberFromChipText(leg.chipText)
+      trainNumber: dbTrainNumberFromChipText(leg.chipText),
+      chipPending: Boolean(leg.chipPending)
     }));
   }
 
@@ -199,8 +210,7 @@
 
   // All prediction and connection-risk logic lives in the backend (POST /api/v1/estimate-itinerary);
   // this only turns its response into DOM markers.
-  async function handleReiseplanCard(card) {
-    const legs = parseReiseplanLegs(card);
+  async function handleReiseplanCard(card, legs) {
     const copy = getCopy();
 
     let response;
