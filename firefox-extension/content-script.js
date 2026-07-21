@@ -690,7 +690,10 @@
   }
 
   function getCopy() {
-    const language = (document.documentElement.lang || navigator.language || "en").toLowerCase();
+    // The overlay's own UI should match the user's browser language, not bahn.de's page
+    // language - bahn.de declares lang="de" even for users with an English browser, which
+    // used to force German copy on everyone regardless of their actual preference.
+    const language = (navigator.language || document.documentElement.lang || "en").toLowerCase();
     if (language.startsWith("de")) {
       return {
         estimatedDelay: "Geschätzte Verspätung",
