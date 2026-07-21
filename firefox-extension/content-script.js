@@ -244,7 +244,7 @@
       return { kind: "marker", markerClass: "bahn-delay-overlay__time-hint--delayed", label: copy.unavailableMarker, hint: copy.noData };
     }
 
-    const hint = `${leg.trainNumber}: +${total} ${copy.minute}, ${
+    const hint = `${leg.trainNumber}: +${total} ${copy.minute}${worstCaseFragment(legResult.estimatedDelayMinutesHigh, copy)}, ${
       Math.round((legResult.cancellationProbability || 0) * 100)
     }% ${copy.cancellationRisk}`;
     return { kind: "inline", status: total === 0 ? "on-time" : "delayed", hint };
@@ -491,8 +491,7 @@
         if (typeof leg.estimatedDelayMinutes !== "number") {
           return `${leg.from} → ${copy.noData}`;
         }
-        const range = `+${leg.estimatedDelayMinutesLow}–${leg.estimatedDelayMinutesHigh}`;
-        return `${leg.from} → ${range} ${copy.minute} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
+        return `${leg.from} → +${leg.estimatedDelayMinutes} ${copy.minute}${worstCaseFragment(leg.estimatedDelayMinutesHigh, copy)} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
       })
       .join("\n");
     const totalLine = hasTotal
@@ -671,6 +670,13 @@
     return targets;
   }
 
+  // estimatedDelayMinutesHigh is the model's p90 quantile prediction (see model_service's
+  // delay_minutes_p90_model), not a mean+std-dev guess - so it's genuinely "90% chance the
+  // delay is no worse than this", worth spelling out rather than showing a bare number.
+  function worstCaseFragment(high, copy) {
+    return typeof high === "number" ? ` (${copy.worstCase} +${high} ${copy.minute}, ${copy.worstCaseProbability})` : "";
+  }
+
   function formatEstimatedTime(value, delayMinutes) {
     const match = value.match(/^(\d{1,2}):(\d{2})$/);
     if (!match) {
@@ -708,7 +714,9 @@
         historyUnavailable: "Verspätungshistorie nicht verfügbar",
         historyEmpty: "Keine Fahrten in den letzten 30 Tagen gefunden.",
         historyHeading: "Verspätungen der letzten 30 Tage",
-        historyCancelled: "ausgefallen"
+        historyCancelled: "ausgefallen",
+        worstCase: "schlimmstenfalls",
+        worstCaseProbability: "90 % Wahrscheinlichkeit, nicht schlimmer"
       };
     }
 
@@ -734,7 +742,9 @@
       historyUnavailable: "Delay history unavailable",
       historyEmpty: "No trips found in the last 30 days.",
       historyHeading: "Delays over the last 30 days",
-      historyCancelled: "cancelled"
+      historyCancelled: "cancelled",
+      worstCase: "worst case",
+      worstCaseProbability: "90% chance of no worse than this"
     };
   }
 
