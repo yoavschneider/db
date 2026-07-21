@@ -1,5 +1,5 @@
 const assert = require("assert");
-const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine } = require("./content-script.js");
+const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine, parseJourney } = require("./content-script.js");
 
 // Real per-leg data as scraped from bahn.de's Reiseplan panel for Berlin -> Köln -> Bruxelles -> Lyon
 // (.verbindungs-abschnitt elements; chipText comes from the <ri-transport-chip> shadow root).
@@ -85,5 +85,27 @@ assert.strictEqual(isDurationLine("4 Stunden 4 Minuten"), true);
 assert.strictEqual(isDurationLine("53 Minuten"), true);
 assert.strictEqual(isDurationLine("Berlin Hbf"), false);
 assert.strictEqual(isDurationLine("Köln Hbf"), false);
+
+// Regression: the generic "any non-time, non-duration line with a letter" fallback has
+// repeatedly picked up noise (durations, prices, section headings) as fake station names.
+// bahn.de's own explicit "Von: X" / "Nach: Y" labels are unambiguous - prefer those.
+{
+  const card = {
+    innerText: [
+      "15:04",
+      "Von: Berlin Hbf",
+      "ICE 502",
+      "ab 64,99 €",
+      "Verkehrsmittel",
+      "4h 4min",
+      "4 Stunden 4 Minuten",
+      "Nach: München Hbf",
+      "19:08"
+    ].join("\n")
+  };
+  const journey = parseJourney(card);
+  assert.strictEqual(journey.departure, "Berlin Hbf");
+  assert.strictEqual(journey.destination, "München Hbf");
+}
 
 console.log("reiseplan.test.js: all assertions passed");

@@ -114,6 +114,13 @@
       return null;
     }
 
+    // bahn.de labels these lines explicitly ("Von: Berlin Hbf" / "Nach: Lyon Part Dieu"),
+    // which is far more reliable than guessing from arbitrary lines - the fallback below
+    // has repeatedly picked up duration text, prices, and section headings as fake
+    // "station names" since none of those are reliably distinguishable by shape alone.
+    const vonMatch = rawText.match(/^\s*Von:\s*(.+)$/im);
+    const nachMatch = rawText.match(/^\s*Nach:\s*(.+)$/im);
+
     const stationCandidates = rawText
       .split("\n")
       .map((value) => normalize(value))
@@ -125,8 +132,8 @@
         /[a-zA-ZÀ-ÿ]/.test(value)
       );
 
-    const departure = stationCandidates[0] || "Unknown departure";
-    const destination = stationCandidates[1] || "Unknown destination";
+    const departure = (vonMatch && normalize(vonMatch[1])) || stationCandidates[0] || "Unknown departure";
+    const destination = (nachMatch && normalize(nachMatch[1])) || stationCandidates[1] || "Unknown destination";
     return {
       trainNumber: trainNumbers[0],
       departure,
@@ -496,6 +503,12 @@
       : null;
     const copy = getCopy();
     const reimbursementEligible = typeof total === "number" && total >= 60;
+    const totalHigh = hasTotal
+      ? legsData.reduce(
+          (sum, leg) => (typeof leg.estimatedDelayMinutesHigh === "number" ? (sum ?? 0) + leg.estimatedDelayMinutesHigh : sum),
+          null
+        )
+      : null;
     const legs = legsData
       .map((leg) => {
         if (typeof leg.estimatedDelayMinutes !== "number") {
@@ -505,7 +518,7 @@
       })
       .join("\n");
     const totalLine = hasTotal
-      ? `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}${partial ? ` (${copy.partial})` : ""}, ${
+      ? `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}${worstCaseFragment(totalHigh, copy)}${partial ? ` (${copy.partial})` : ""}, ${
           cancellationProbability === null ? "?" : Math.round(cancellationProbability * 100)
         }% ${copy.cancellationRisk}`
       : `${journey.trainNumber}: ${copy.noData}`;
@@ -786,7 +799,7 @@
   // ponytail: export the pure parsing core for the Node self-check below; browsers never
   // define `module`, so this never runs there and boot() still fires normally.
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine };
+    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine, parseJourney };
   } else {
     boot();
   }
