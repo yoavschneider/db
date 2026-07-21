@@ -1,5 +1,5 @@
 const assert = require("assert");
-const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine, parseJourney } = require("./content-script.js");
+const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine, parseJourney, historyEventLine } = require("./content-script.js");
 
 // Real per-leg data as scraped from bahn.de's Reiseplan panel for Berlin -> Köln -> Bruxelles -> Lyon
 // (.verbindungs-abschnitt elements; chipText comes from the <ri-transport-chip> shadow root).
@@ -106,6 +106,18 @@ assert.strictEqual(isDurationLine("Köln Hbf"), false);
   const journey = parseJourney(card);
   assert.strictEqual(journey.departure, "Berlin Hbf");
   assert.strictEqual(journey.destination, "München Hbf");
+}
+
+{
+  const copy = { minute: "min", historyCancelled: "cancelled" };
+  assert.strictEqual(
+    historyEventLine({ date: "2026-05-16T07:36:00", station: "Bremerhaven-Lehe", delayMinutes: 3, cancelled: false }, copy),
+    `${new Date("2026-05-16T07:36:00").toLocaleDateString()} — Bremerhaven-Lehe: +3 min`
+  );
+  assert.strictEqual(
+    historyEventLine({ date: "2026-05-16T07:36:00", station: "X", delayMinutes: null, cancelled: true }, copy),
+    `${new Date("2026-05-16T07:36:00").toLocaleDateString()} — X: cancelled`
+  );
 }
 
 console.log("reiseplan.test.js: all assertions passed");

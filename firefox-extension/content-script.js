@@ -261,9 +261,12 @@
       return { kind: "marker", markerClass: "bahn-delay-overlay__time-hint--delayed", label: copy.unavailableMarker, hint: copy.noData };
     }
 
-    const hint = `${leg.trainNumber}: +${total} ${copy.minute}${worstCaseFragment(legResult.estimatedDelayMinutesHigh, copy)}, ${
-      Math.round((legResult.cancellationProbability || 0) * 100)
-    }% ${copy.cancellationRisk}`;
+    const hint = [
+      `${leg.trainNumber}: +${total} ${copy.minute}${worstCaseFragment(legResult.estimatedDelayMinutesHigh, copy)}, ${
+        Math.round((legResult.cancellationProbability || 0) * 100)
+      }% ${copy.cancellationRisk}`,
+      legResult.explanation || null
+    ].filter(Boolean).join("\n");
     return { kind: "inline", status: total === 0 ? "on-time" : "delayed", hint };
   }
 
@@ -386,11 +389,40 @@
     }
   }
 
+  function historyEventLine(event, copy) {
+    const date = event.date ? new Date(event.date).toLocaleDateString() : "?";
+    const statusText = event.cancelled
+      ? copy.historyCancelled
+      : typeof event.delayMinutes === "number"
+        ? `+${event.delayMinutes} ${copy.minute}`
+        : "?";
+    return `${date} — ${event.station || ""}: ${statusText}`;
+  }
+
   function renderHistoryList(container, events, copy) {
     container.textContent = "";
     if (!events.length) {
       container.textContent = copy.historyEmpty;
       return;
+    }
+
+    const worstDelays = events
+      .filter((event) => !event.cancelled && typeof event.delayMinutes === "number" && event.delayMinutes > 0)
+      .sort((a, b) => b.delayMinutes - a.delayMinutes)
+      .slice(0, 3);
+
+    if (worstDelays.length) {
+      const worstHeading = document.createElement("h4");
+      worstHeading.className = "bahn-delay-overlay__modal-history-heading";
+      worstHeading.textContent = copy.worstDelaysHeading;
+      const worstList = document.createElement("ul");
+      worstList.className = "bahn-delay-overlay__modal-history-list";
+      for (const event of worstDelays) {
+        const item = document.createElement("li");
+        item.textContent = historyEventLine(event, copy);
+        worstList.append(item);
+      }
+      container.append(worstHeading, worstList);
     }
 
     const heading = document.createElement("h4");
@@ -402,13 +434,7 @@
     list.className = "bahn-delay-overlay__modal-history-list";
     for (const event of events) {
       const item = document.createElement("li");
-      const date = event.date ? new Date(event.date).toLocaleDateString() : "?";
-      const statusText = event.cancelled
-        ? copy.historyCancelled
-        : typeof event.delayMinutes === "number"
-          ? `+${event.delayMinutes} ${copy.minute}`
-          : "?";
-      item.textContent = `${date} — ${event.station || ""}: ${statusText}`;
+      item.textContent = historyEventLine(event, copy);
       list.append(item);
     }
     container.append(list);
@@ -514,7 +540,8 @@
         if (typeof leg.estimatedDelayMinutes !== "number") {
           return `${leg.from} → ${copy.noData}`;
         }
-        return `${leg.from} → +${leg.estimatedDelayMinutes} ${copy.minute}${worstCaseFragment(leg.estimatedDelayMinutesHigh, copy)} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
+        const line = `${leg.from} → +${leg.estimatedDelayMinutes} ${copy.minute}${worstCaseFragment(leg.estimatedDelayMinutesHigh, copy)} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
+        return leg.explanation ? `${line}\n${leg.explanation}` : line;
       })
       .join("\n");
     const totalLine = hasTotal
@@ -533,8 +560,11 @@
     const legDelays = (estimate.legs || []).map((leg) =>
       typeof leg.estimatedDelayMinutes === "number" ? leg.estimatedDelayMinutes : null
     );
+    const legDelaysHigh = (estimate.legs || []).map((leg) =>
+      typeof leg.estimatedDelayMinutesHigh === "number" ? leg.estimatedDelayMinutesHigh : null
+    );
     const meta = { trainNumber: journey.trainNumber, from: journey.departure, to: journey.destination };
-    const renderedEstimate = { hint, legDelays, copy, reimbursementEligible, meta };
+    const renderedEstimate = { hint, legDelays, legDelaysHigh, copy, reimbursementEligible, meta };
     estimatesByTrain.set(canonicalTrainNumber(journey.trainNumber), {
       trainNumber: journey.trainNumber,
       estimate: renderedEstimate
@@ -549,7 +579,7 @@
   }
 
   // Click (not hover) opens the same detail modal Reiseplan legs use - see applyTarget.
-  function attachHints(card, hint, legDelays, copy, reimbursementEligible, showOriginalTime = false, meta) {
+  function attachHints(card, hint, legDelays, copy, reimbursementEligible, showOriginalTime = false, meta, legDelaysHigh) {
     const timeTargets = findTimeTargets(card);
     const info = { kind: "inline", hint };
 
@@ -571,6 +601,19 @@
           );
           timeTarget.setAttribute("aria-label", hint);
           timeTarget.addEventListener("click", () => openDetailModal(meta, info, copy));
+
+          // Worst-case is otherwise only visible after clicking through to the modal;
+          // showing it directly in the results list is what lets you judge connection
+          // risk before drilling into any one journey.
+          const worstCase = delayForTimeTarget(index, timeTargets.length, legDelaysHigh);
+          if (typeof worstCase === "number" && worstCase > delayMinutes) {
+            const worstCaseTag = document.createElement("span");
+            worstCaseTag.className = "bahn-delay-overlay__worst-case-inline";
+            worstCaseTag.textContent = ` (${copy.worstCase} +${worstCase})`;
+            worstCaseTag.setAttribute("aria-label", hint);
+            worstCaseTag.addEventListener("click", () => openDetailModal(meta, info, copy));
+            timeTarget.append(worstCaseTag);
+          }
         }
         continue;
       }
@@ -634,7 +677,8 @@
         estimate.copy,
         estimate.reimbursementEligible,
         isDetailScope(scope),
-        estimate.meta
+        estimate.meta,
+        estimate.legDelaysHigh
       );
     }
   }
@@ -694,8 +738,8 @@
   }
 
   // estimatedDelayMinutesHigh is the model's p90 quantile prediction (see model_service's
-  // delay_minutes_p90_model), not a mean+std-dev guess - so it's genuinely "90% chance the
-  // delay is no worse than this", worth spelling out rather than showing a bare number.
+  // delay_minutes_p90_model), not a mean+std-dev guess - so "10% chance of a worse delay"
+  // is a real calibrated probability, worth spelling out rather than showing a bare number.
   function worstCaseFragment(high, copy) {
     return typeof high === "number" ? ` (${copy.worstCase} +${high} ${copy.minute}, ${copy.worstCaseProbability})` : "";
   }
@@ -742,7 +786,8 @@
         historyHeading: "Verspätungen der letzten 30 Tage",
         historyCancelled: "ausgefallen",
         worstCase: "schlimmstenfalls",
-        worstCaseProbability: "90 % Wahrscheinlichkeit, nicht schlimmer"
+        worstCaseProbability: "10 % Chance auf eine noch schlimmere Verspätung",
+        worstDelaysHeading: "Größte Verspätungen der letzten 30 Tage"
       };
     }
 
@@ -770,7 +815,8 @@
       historyHeading: "Delays over the last 30 days",
       historyCancelled: "cancelled",
       worstCase: "worst case",
-      worstCaseProbability: "90% chance of no worse than this"
+      worstCaseProbability: "10% chance of a worse delay",
+      worstDelaysHeading: "Worst delays over the last 30 days"
     };
   }
 
@@ -799,7 +845,7 @@
   // ponytail: export the pure parsing core for the Node self-check below; browsers never
   // define `module`, so this never runs there and boot() still fires normally.
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine, parseJourney };
+    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine, parseJourney, historyEventLine };
   } else {
     boot();
   }

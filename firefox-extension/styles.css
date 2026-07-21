@@ -34,6 +34,14 @@
   text-underline-offset: 0.14em;
 }
 
+.bahn-delay-overlay__worst-case-inline {
+  margin-left: 0.2rem;
+  color: #a46100;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .bahn-delay-overlay__modal-backdrop {
   position: fixed;
   z-index: 2147483647;
