@@ -116,7 +116,7 @@
       .filter((value) =>
         value &&
         !/\d{1,2}:\d{2}/.test(value) &&
-        !/^\d+\s*(min|h)$/.test(value) &&
+        !isDurationLine(value) &&
         !/^dauer\b/i.test(value) &&
         /[a-zA-ZÀ-ÿ]/.test(value)
       );
@@ -742,6 +742,18 @@
     return (value || "").replace(/\s+/g, " ").trim();
   }
 
+  // Matches bahn.de's duration lines in both the abbreviated ("5min", "5h 5min") and
+  // spelled-out German ("4 Stunden 4 Minuten") forms bahn.de renders depending on
+  // context - a line that's ONLY a duration is never a station name.
+  function isDurationLine(value) {
+    return (
+      /^(?:\d+\s*h\s*)?\d+\s*min$/i.test(value) ||
+      /^\d+\s*h$/i.test(value) ||
+      /^\d+\s*stunden?\s*(?:\d+\s*minuten?)?$/i.test(value) ||
+      /^\d+\s*minuten?$/i.test(value)
+    );
+  }
+
   function trainNumbersIn(text) {
     return [...new Set(
       [...text.matchAll(/\b(ICE|IC|EC|RE|RB|S)\s?\d{1,5}\b/g)].map((match) => match[0])
@@ -751,7 +763,7 @@
   // ponytail: export the pure parsing core for the Node self-check below; browsers never
   // define `module`, so this never runs there and boot() still fires normally.
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn };
+    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine };
   } else {
     boot();
   }

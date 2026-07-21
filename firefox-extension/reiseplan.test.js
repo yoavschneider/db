@@ -1,5 +1,5 @@
 const assert = require("assert");
-const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText } = require("./content-script.js");
+const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine } = require("./content-script.js");
 
 // Real per-leg data as scraped from bahn.de's Reiseplan panel for Berlin -> Köln -> Bruxelles -> Lyon
 // (.verbindungs-abschnitt elements; chipText comes from the <ri-transport-chip> shadow root).
@@ -63,5 +63,15 @@ assert.strictEqual(dbTrainNumberFromChipText("ICE 556nach Köln Hbf"), "ICE 556"
 assert.strictEqual(dbTrainNumberFromChipText("TGV 9810"), null);
 assert.strictEqual(dbTrainNumberFromChipText("IC 844nach Bruxelles Midi"), "IC 844");
 assert.strictEqual(dbTrainNumberFromChipText(null), null);
+
+// Regression: "4h 4min" and spelled-out "4 Stunden 4 Minuten" both used to slip past the
+// duration filter (only bare "4min"/"4h" matched) and get picked up as a fake station name,
+// showing up as the parseJourney-derived modal title instead of the real departure/destination.
+assert.strictEqual(isDurationLine("4h 4min"), true);
+assert.strictEqual(isDurationLine("53min"), true);
+assert.strictEqual(isDurationLine("4 Stunden 4 Minuten"), true);
+assert.strictEqual(isDurationLine("53 Minuten"), true);
+assert.strictEqual(isDurationLine("Berlin Hbf"), false);
+assert.strictEqual(isDurationLine("Köln Hbf"), false);
 
 console.log("reiseplan.test.js: all assertions passed");
