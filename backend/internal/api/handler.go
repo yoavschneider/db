@@ -115,10 +115,9 @@ func (h *Handler) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	station := r.URL.Query().Get("station")
-	days := parseIntOrDefault(r.URL.Query().Get("days"), 30)
-	limit := parseIntOrDefault(r.URL.Query().Get("limit"), 60)
+	limit := parseIntOrDefault(r.URL.Query().Get("limit"), 200)
 
-	body, status, err := h.delayService.History(trainNumber, station, days, limit)
+	body, status, err := h.delayService.History(trainNumber, station, limit)
 	if err != nil {
 		log.Printf("history failed for train %s: %v", trainNumber, err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

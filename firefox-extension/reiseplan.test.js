@@ -1,5 +1,5 @@
 const assert = require("assert");
-const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine, parseJourney, historyEventLine } = require("./content-script.js");
+const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime } = require("./content-script.js");
 
 // Real per-leg data as scraped from bahn.de's Reiseplan panel for Berlin -> Köln -> Bruxelles -> Lyon
 // (.verbindungs-abschnitt elements; chipText comes from the <ri-transport-chip> shadow root).
@@ -119,5 +119,15 @@ assert.strictEqual(isDurationLine("Köln Hbf"), false);
     `${new Date("2026-05-16T07:36:00").toLocaleDateString()} — X: cancelled`
   );
 }
+
+// Regression: bahn.de sometimes shows its own real-time delay as a second clock time in the
+// same element ("17:19 17:24"), which used to produce a nonsensical "17:19 17:24 → 17:19 17:24"
+// modal line because formatEstimatedTime couldn't parse the concatenated string at all.
+assert.strictEqual(firstScheduledTime("17:19 17:24"), "17:19");
+assert.strictEqual(firstScheduledTime("17:19"), "17:19");
+assert.strictEqual(firstScheduledTime("  09:05  "), "09:05");
+
+assert.strictEqual(secondScheduledTime("17:19 17:24"), "17:24");
+assert.strictEqual(secondScheduledTime("17:19"), null);
 
 console.log("reiseplan.test.js: all assertions passed");

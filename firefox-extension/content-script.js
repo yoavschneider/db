@@ -162,9 +162,11 @@
       const chipText = chip && chip.shadowRoot ? normalize(chip.shadowRoot.textContent) : null;
 
       return {
-        departureTime: normalize(departureTimeTarget && departureTimeTarget.textContent),
+        departureTime: firstScheduledTime(departureTimeTarget && departureTimeTarget.textContent),
+        departureActualTime: secondScheduledTime(departureTimeTarget && departureTimeTarget.textContent),
         departureTimeTarget,
-        arrivalTime: normalize(arrivalTimeTarget && arrivalTimeTarget.textContent),
+        arrivalTime: firstScheduledTime(arrivalTimeTarget && arrivalTimeTarget.textContent),
+        arrivalActualTime: secondScheduledTime(arrivalTimeTarget && arrivalTimeTarget.textContent),
         arrivalTimeTarget,
         from: stationNames[0] || null,
         to: stationNames[1] || null,
@@ -185,8 +187,10 @@
   function legsFromAbschnittData(abschnittData) {
     return abschnittData.map((leg) => ({
       departureTime: leg.departureTime,
+      departureActualTime: leg.departureActualTime,
       departureTimeTarget: leg.departureTimeTarget,
       arrivalTime: leg.arrivalTime,
+      arrivalActualTime: leg.arrivalActualTime,
       arrivalTimeTarget: leg.arrivalTimeTarget,
       from: leg.from,
       to: leg.to,
@@ -237,15 +241,32 @@
 
     legs.forEach((leg, i) => {
       const info = legDisplayInfo(leg, response.legs[i], copy);
-      applyTarget(leg.departureTimeTarget, info, leg, copy);
-
       const connection = connectionByLegIndex.get(i);
       const riskInfo = connection ? connectionRiskInfo(connection, copy) : null;
-      // Both a leg's own delay hint and a connection-risk warning can apply to the same
-      // arrival-time element; merge into one tooltip instead of stacking two independent
-      // hint spans on top of each other (which used to render as overlapping tooltips).
-      applyTarget(leg.arrivalTimeTarget, mergeWithRisk(info, riskInfo), leg, copy);
+      const arrivalInfo = mergeWithRisk(info, riskInfo);
+      // Departure and arrival are shown together in ONE modal regardless of which time was
+      // clicked - a rider deciding whether a connection is safe needs both, not just whichever
+      // side happened to be clicked.
+      const modalInfo = buildModalInfo(leg, info, copy);
+
+      // Never rewrite the departure time - someone glancing at it needs the real scheduled
+      // time to catch their train, not our estimate of when it might actually leave.
+      applyTarget(leg.departureTimeTarget, info, leg, copy, { isDeparture: true, modalInfo });
+      applyTarget(leg.arrivalTimeTarget, arrivalInfo, leg, copy, { isDeparture: false, modalInfo });
     });
+  }
+
+  function buildModalInfo(leg, info, copy) {
+    return {
+      hint: info ? info.hint : null,
+      departure: { plannedTime: leg.departureTime, actualTime: leg.departureActualTime },
+      arrival: {
+        plannedTime: leg.arrivalTime,
+        actualTime: leg.arrivalActualTime,
+        delayMinutes: info && info.kind === "inline" ? info.delayMinutes : null,
+        worstCase: info && info.kind === "inline" ? info.worstCase : null
+      }
+    };
   }
 
   function legDisplayInfo(leg, legResult, copy) {
@@ -261,13 +282,16 @@
       return { kind: "marker", markerClass: "bahn-delay-overlay__time-hint--delayed", label: copy.unavailableMarker, hint: copy.noData };
     }
 
-    const hint = [
-      `${leg.trainNumber}: +${total} ${copy.minute}${worstCaseFragment(legResult.estimatedDelayMinutesHigh, copy)}, ${
-        Math.round((legResult.cancellationProbability || 0) * 100)
-      }% ${copy.cancellationRisk}`,
-      legResult.explanation || null
-    ].filter(Boolean).join("\n");
-    return { kind: "inline", status: total === 0 ? "on-time" : "delayed", hint };
+    const hint = `${leg.trainNumber}: +${total} ${copy.minute}, ${
+      Math.round((legResult.cancellationProbability || 0) * 100)
+    }% ${copy.cancellationRisk}`;
+    return {
+      kind: "inline",
+      status: total === 0 ? "on-time" : "delayed",
+      hint,
+      delayMinutes: total,
+      worstCase: legResult.estimatedDelayMinutesHigh
+    };
   }
 
   const CONNECTION_RISK_COPY = {
@@ -298,25 +322,34 @@
   // Click (not hover) opens the detail modal - a single click target per time element
   // instead of a hover tooltip avoids the overlapping-tooltip problem for good, and
   // makes room to show the last-month delay history alongside the current estimate.
-  function applyTarget(target, info, leg, copy) {
+  function applyTarget(target, info, leg, copy, { isDeparture = false, modalInfo = null } = {}) {
     if (!target || !info) {
       return;
     }
     target.dataset.delayOverlayAnnotated = "true";
     if (info.kind === "inline") {
+      const scheduledTime = firstScheduledTime(target.textContent);
+      const displayDelay = typeof info.worstCase === "number" ? info.worstCase : info.delayMinutes;
+      const status = displayDelay === 0 ? "on-time" : "delayed";
+      // Never rewrite the departure time itself - only the arrival time (which is what
+      // actually matters for judging connection risk) shows the worst-case-adjusted clock
+      // value at a glance; the departure always shows the real scheduled time.
+      if (!isDeparture) {
+        target.textContent = formatEstimatedTime(scheduledTime, displayDelay);
+      }
       target.classList.add(
         "bahn-delay-overlay__estimated-time",
-        `bahn-delay-overlay__estimated-time--${info.status}`,
+        `bahn-delay-overlay__estimated-time--${status}`,
         "bahn-delay-overlay__estimated-time--clickable"
       );
       target.setAttribute("aria-label", info.hint);
-      target.addEventListener("click", () => openDetailModal(leg, info, copy));
+      target.addEventListener("click", () => openDetailModal(leg, modalInfo || info, copy));
     } else {
       const span = document.createElement("span");
       span.className = `bahn-delay-overlay__time-hint bahn-delay-overlay__time-hint--clickable ${info.markerClass}`;
       span.textContent = ` (${info.label})`;
       span.setAttribute("aria-label", info.hint);
-      span.addEventListener("click", () => openDetailModal(leg, info, copy));
+      span.addEventListener("click", () => openDetailModal(leg, modalInfo || info, copy));
       target.append(span);
     }
   }
@@ -333,6 +366,48 @@
     if (event.key === "Escape") {
       closeDetailModal();
     }
+  }
+
+  // One labeled section ("Possible delay at departure/arrival") with whatever data is
+  // actually available for that point - bahn.de's own already-known real-time delay if it
+  // has one, else our own prediction (average + worst case). Returns [] when there's
+  // nothing at all to say about that point (e.g. departure hasn't happened yet and we don't
+  // predict departure delay ourselves).
+  function renderTimeSection(point, heading, copy) {
+    if (!point || !point.plannedTime) {
+      return [];
+    }
+
+    const lines = [];
+    if (point.actualTime && point.actualTime !== point.plannedTime) {
+      const officialLine = document.createElement("p");
+      officialLine.className = "bahn-delay-overlay__modal-times bahn-delay-overlay__modal-times--official";
+      officialLine.textContent = `${point.plannedTime} → ${point.actualTime}`;
+      lines.push(officialLine);
+    } else if (typeof point.delayMinutes === "number") {
+      const predictedLine = document.createElement("p");
+      predictedLine.className = "bahn-delay-overlay__modal-times bahn-delay-overlay__modal-times--prediction";
+      predictedLine.textContent = `${point.plannedTime} → ${formatEstimatedTime(point.plannedTime, point.delayMinutes)}`;
+      lines.push(predictedLine);
+
+      if (typeof point.worstCase === "number" && point.worstCase > point.delayMinutes) {
+        const worstCaseLine = document.createElement("p");
+        worstCaseLine.className = "bahn-delay-overlay__modal-times bahn-delay-overlay__modal-times--prediction";
+        worstCaseLine.textContent = copy.worstCaseSentence(
+          formatEstimatedTime(point.plannedTime, point.worstCase),
+          point.delayMinutes
+        );
+        lines.push(worstCaseLine);
+      }
+    }
+
+    if (!lines.length) {
+      return [];
+    }
+    const sectionHeading = document.createElement("h4");
+    sectionHeading.className = "bahn-delay-overlay__modal-history-heading";
+    sectionHeading.textContent = heading;
+    return [sectionHeading, ...lines];
   }
 
   async function openDetailModal(leg, info, copy) {
@@ -363,15 +438,34 @@
     title.className = "bahn-delay-overlay__modal-title";
     title.textContent = `${leg.from || "?"} → ${leg.to || "?"}`;
 
+    const elements = [closeButton, title];
+
+    const arrivalWorstTime = info.arrival && typeof info.arrival.worstCase === "number"
+      ? formatEstimatedTime(info.arrival.plannedTime, info.arrival.worstCase)
+      : null;
+    if (arrivalWorstTime) {
+      const subtitle = document.createElement("p");
+      subtitle.className = "bahn-delay-overlay__modal-subtitle";
+      subtitle.textContent = copy.arrivalWorstCaseSubtitle(arrivalWorstTime);
+      elements.push(subtitle);
+    }
+
+    elements.push(
+      ...renderTimeSection(info.departure, copy.possibleDelayAtDeparture, copy),
+      ...renderTimeSection(info.arrival, copy.possibleDelayAtArrival, copy)
+    );
+
     const summary = document.createElement("pre");
     summary.className = "bahn-delay-overlay__modal-summary";
     summary.textContent = info.hint;
+    elements.push(summary);
 
     const historySection = document.createElement("div");
     historySection.className = "bahn-delay-overlay__modal-history";
     historySection.textContent = copy.historyLoading;
+    elements.push(historySection);
 
-    dialog.append(closeButton, title, summary, historySection);
+    dialog.append(...elements);
     overlay.append(dialog);
     document.body.append(overlay);
     document.addEventListener("keydown", closeDetailModalOnEscape);
@@ -399,52 +493,39 @@
     return `${date} — ${event.station || ""}: ${statusText}`;
   }
 
+  // Only the worst known delays, not a full chronological log - and nothing at all
+  // (not even an empty-state message) when there's none to show.
   function renderHistoryList(container, events, copy) {
     container.textContent = "";
-    if (!events.length) {
-      container.textContent = copy.historyEmpty;
-      return;
-    }
 
     const worstDelays = events
       .filter((event) => !event.cancelled && typeof event.delayMinutes === "number" && event.delayMinutes > 0)
       .sort((a, b) => b.delayMinutes - a.delayMinutes)
-      .slice(0, 3);
+      .slice(0, 5);
 
-    if (worstDelays.length) {
-      const worstHeading = document.createElement("h4");
-      worstHeading.className = "bahn-delay-overlay__modal-history-heading";
-      worstHeading.textContent = copy.worstDelaysHeading;
-      const worstList = document.createElement("ul");
-      worstList.className = "bahn-delay-overlay__modal-history-list";
-      for (const event of worstDelays) {
-        const item = document.createElement("li");
-        item.textContent = historyEventLine(event, copy);
-        worstList.append(item);
-      }
-      container.append(worstHeading, worstList);
+    if (!worstDelays.length) {
+      container.remove();
+      return;
     }
 
     const heading = document.createElement("h4");
     heading.className = "bahn-delay-overlay__modal-history-heading";
-    heading.textContent = copy.historyHeading;
-    container.append(heading);
-
+    heading.textContent = copy.worstDelaysHeading;
     const list = document.createElement("ul");
     list.className = "bahn-delay-overlay__modal-history-list";
-    for (const event of events) {
+    for (const event of worstDelays) {
       const item = document.createElement("li");
       item.textContent = historyEventLine(event, copy);
       list.append(item);
     }
-    container.append(list);
+    container.append(heading, list);
   }
 
   async function fetchHistory(trainNumber, station) {
     const { number } = splitTrainNumber(trainNumber);
     const result = await browser.runtime.sendMessage({
       type: "history-request",
-      query: { trainNumber: number, station: station || "", days: "30" }
+      query: { trainNumber: number, station: station || "" }
     });
     if (!result || !result.ok) {
       throw new Error((result && result.error) || "Local backend request failed");
@@ -529,26 +610,23 @@
       : null;
     const copy = getCopy();
     const reimbursementEligible = typeof total === "number" && total >= 60;
-    const totalHigh = hasTotal
-      ? legsData.reduce(
-          (sum, leg) => (typeof leg.estimatedDelayMinutesHigh === "number" ? (sum ?? 0) + leg.estimatedDelayMinutesHigh : sum),
-          null
-        )
-      : null;
-    const legs = legsData
-      .map((leg) => {
-        if (typeof leg.estimatedDelayMinutes !== "number") {
-          return `${leg.from} → ${copy.noData}`;
-        }
-        const line = `${leg.from} → +${leg.estimatedDelayMinutes} ${copy.minute}${worstCaseFragment(leg.estimatedDelayMinutesHigh, copy)} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
-        return leg.explanation ? `${line}\n${leg.explanation}` : line;
-      })
-      .join("\n");
     const totalLine = hasTotal
-      ? `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}${worstCaseFragment(totalHigh, copy)}${partial ? ` (${copy.partial})` : ""}, ${
+      ? `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}${partial ? ` (${copy.partial})` : ""}, ${
           cancellationProbability === null ? "?" : Math.round(cancellationProbability * 100)
         }% ${copy.cancellationRisk}`
       : `${journey.trainNumber}: ${copy.noData}`;
+    // A single-leg journey's per-leg breakdown just repeats the total line above it, so
+    // only show the breakdown when there's more than one leg to actually break down.
+    const legs = legsData.length > 1
+      ? legsData
+          .map((leg) => {
+            if (typeof leg.estimatedDelayMinutes !== "number") {
+              return `${leg.from} → ${copy.noData}`;
+            }
+            return `${leg.from} → +${leg.estimatedDelayMinutes} ${copy.minute} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
+          })
+          .join("\n")
+      : null;
     const hint = [
       copy.estimatedDelay,
       totalLine,
@@ -581,39 +659,53 @@
   // Click (not hover) opens the same detail modal Reiseplan legs use - see applyTarget.
   function attachHints(card, hint, legDelays, copy, reimbursementEligible, showOriginalTime = false, meta, legDelaysHigh) {
     const timeTargets = findTimeTargets(card);
-    const info = { kind: "inline", hint };
+    if (timeTargets.length === 0) {
+      return;
+    }
+
+    // One shared modal for the whole journey (departure + arrival together) regardless of
+    // which time was clicked - a rider deciding whether a connection is safe needs both.
+    const arrivalIndex = timeTargets.length - 1;
+    const modalInfo = {
+      hint,
+      departure: { plannedTime: normalize(timeTargets[0].textContent), actualTime: null },
+      arrival: {
+        plannedTime: normalize(timeTargets[arrivalIndex].textContent),
+        actualTime: null,
+        delayMinutes: delayForTimeTarget(arrivalIndex, timeTargets.length, legDelays),
+        worstCase: delayForTimeTarget(arrivalIndex, timeTargets.length, legDelaysHigh)
+      }
+    };
 
     for (const [index, timeTarget] of timeTargets.entries()) {
       const delayMinutes = delayForTimeTarget(index, timeTargets.length, legDelays);
       if (typeof delayMinutes === "number") {
-        const status = delayMinutes === 0 ? "on-time" : "delayed";
         const plannedTime = normalize(timeTarget.textContent);
+        const worstCase = delayForTimeTarget(index, timeTargets.length, legDelaysHigh);
         timeTarget.dataset.delayOverlayAnnotated = "true";
 
         if (showOriginalTime) {
-          renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint, meta, copy);
+          const status = delayMinutes === 0 ? "on-time" : "delayed";
+          renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint, meta, copy, modalInfo);
         } else {
-          timeTarget.textContent = formatEstimatedTime(plannedTime, delayMinutes);
+          // The red/clickable time itself IS the worst-case time (not the average) - that's
+          // the number that actually matters for judging connection risk at a glance, without
+          // having to click through to the modal for it. Except the departure time (index 0,
+          // first in document order): that one never gets rewritten, so it always shows the
+          // real scheduled time someone needs to actually catch their train.
+          const isDeparture = index === 0;
+          const displayDelay = typeof worstCase === "number" ? worstCase : delayMinutes;
+          const status = displayDelay === 0 ? "on-time" : "delayed";
+          if (!isDeparture) {
+            timeTarget.textContent = formatEstimatedTime(plannedTime, displayDelay);
+          }
           timeTarget.classList.add(
             "bahn-delay-overlay__estimated-time",
             `bahn-delay-overlay__estimated-time--${status}`,
             "bahn-delay-overlay__estimated-time--clickable"
           );
           timeTarget.setAttribute("aria-label", hint);
-          timeTarget.addEventListener("click", () => openDetailModal(meta, info, copy));
-
-          // Worst-case is otherwise only visible after clicking through to the modal;
-          // showing it directly in the results list is what lets you judge connection
-          // risk before drilling into any one journey.
-          const worstCase = delayForTimeTarget(index, timeTargets.length, legDelaysHigh);
-          if (typeof worstCase === "number" && worstCase > delayMinutes) {
-            const worstCaseTag = document.createElement("span");
-            worstCaseTag.className = "bahn-delay-overlay__worst-case-inline";
-            worstCaseTag.textContent = ` (${copy.worstCase} +${worstCase})`;
-            worstCaseTag.setAttribute("aria-label", hint);
-            worstCaseTag.addEventListener("click", () => openDetailModal(meta, info, copy));
-            timeTarget.append(worstCaseTag);
-          }
+          timeTarget.addEventListener("click", () => openDetailModal(meta, modalInfo, copy));
         }
         continue;
       }
@@ -633,7 +725,7 @@
     }
   }
 
-  function renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint, meta, copy) {
+  function renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint, meta, copy, info) {
     const original = document.createElement("span");
     original.className = "bahn-delay-overlay__original-time";
     original.textContent = plannedTime;
@@ -646,7 +738,7 @@
     ].join(" ");
     estimated.textContent = formatEstimatedTime(plannedTime, delayMinutes);
     estimated.setAttribute("aria-label", hint);
-    estimated.addEventListener("click", () => openDetailModal(meta, { kind: "inline", hint }, copy));
+    estimated.addEventListener("click", () => openDetailModal(meta, info, copy));
 
     timeTarget.replaceChildren(original, document.createTextNode(" "), estimated);
   }
@@ -737,13 +829,6 @@
     return targets;
   }
 
-  // estimatedDelayMinutesHigh is the model's p90 quantile prediction (see model_service's
-  // delay_minutes_p90_model), not a mean+std-dev guess - so "10% chance of a worse delay"
-  // is a real calibrated probability, worth spelling out rather than showing a bare number.
-  function worstCaseFragment(high, copy) {
-    return typeof high === "number" ? ` (${copy.worstCase} +${high} ${copy.minute}, ${copy.worstCaseProbability})` : "";
-  }
-
   function formatEstimatedTime(value, delayMinutes) {
     const match = value.match(/^(\d{1,2}):(\d{2})$/);
     if (!match) {
@@ -766,7 +851,15 @@
         estimatedDelay: "Geschätzte Verspätung",
         minute: "Min.",
         total: "insgesamt",
-        cancellationRisk: "Ausfallrisiko",
+        cancellationRisk: "Ausfallwahrscheinlichkeit",
+        // A p90 prediction IS the delay threshold for the worst 10% of cases, not a
+        // per-trip "10% chance this one is worse" - phrase it as the statistical
+        // definition it actually is, not a probability-of-this-trip framing.
+        worstCaseSentence: (worstTime, avgDelay) =>
+          `${worstTime} ist die Mindestverspätung der schlimmsten 10 % der Fälle; die durchschnittliche Verspätung auf dieser Strecke beträgt ${avgDelay} Min.`,
+        arrivalWorstCaseSubtitle: (worstTime) => `Ankunft im schlimmsten Fall: ${worstTime}`,
+        possibleDelayAtDeparture: "Mögliche Verspätung bei Abfahrt",
+        possibleDelayAtArrival: "Mögliche Verspätung bei Ankunft",
         disclaimer: "Schätzung auf Basis historischer Daten, kein offizielles DB-Angebot.",
         unavailable: "Verspätungsschätzung nicht verfügbar",
         unavailableMarker: "nicht verfügbar",
@@ -782,11 +875,7 @@
         historyLoading: "Lade Verspätungshistorie…",
         historyUnavailableNonDb: "Kein DB-Zug erkannt – keine Historie verfügbar.",
         historyUnavailable: "Verspätungshistorie nicht verfügbar",
-        historyEmpty: "Keine Fahrten in den letzten 30 Tagen gefunden.",
-        historyHeading: "Verspätungen der letzten 30 Tage",
         historyCancelled: "ausgefallen",
-        worstCase: "schlimmstenfalls",
-        worstCaseProbability: "10 % Chance auf eine noch schlimmere Verspätung",
         worstDelaysHeading: "Größte Verspätungen der letzten 30 Tage"
       };
     }
@@ -795,7 +884,12 @@
       estimatedDelay: "Estimated delay",
       minute: "min",
       total: "total",
-      cancellationRisk: "cancellation risk",
+      cancellationRisk: "cancellation chance",
+      worstCaseSentence: (worstTime, avgDelay) =>
+        `${worstTime} is the minimum delay in the worst 10% of cases; average delay on this route is ${avgDelay} min.`,
+      arrivalWorstCaseSubtitle: (worstTime) => `Worst-case arrival: ${worstTime}`,
+      possibleDelayAtDeparture: "Possible delay at departure",
+      possibleDelayAtArrival: "Possible delay at arrival",
       disclaimer: "Estimate based on historical data, not an official DB source.",
       unavailable: "Estimated delay unavailable",
       unavailableMarker: "unavailable",
@@ -811,17 +905,30 @@
       historyLoading: "Loading delay history…",
       historyUnavailableNonDb: "No DB train detected – no history available.",
       historyUnavailable: "Delay history unavailable",
-      historyEmpty: "No trips found in the last 30 days.",
-      historyHeading: "Delays over the last 30 days",
       historyCancelled: "cancelled",
-      worstCase: "worst case",
-      worstCaseProbability: "10% chance of a worse delay",
       worstDelaysHeading: "Worst delays over the last 30 days"
     };
   }
 
   function normalize(value) {
     return (value || "").replace(/\s+/g, " ").trim();
+  }
+
+  // bahn.de sometimes renders its own real-time delay as a second clock time inside the
+  // same element ("17:19 17:24" = planned then actual) instead of a single "17:19" - take
+  // only the first one (the scheduled time) for our own calculations, or formatEstimatedTime
+  // can't parse the string at all and silently leaves it unchanged.
+  function firstScheduledTime(value) {
+    const match = normalize(value).match(/\b([01]?\d|2[0-3]):[0-5]\d\b/);
+    return match ? match[0] : normalize(value);
+  }
+
+  // The second time in that same pair, when present - bahn.de's own already-known real-time
+  // delay, worth showing on its own (distinct from our predicted worst case) rather than
+  // discarding it.
+  function secondScheduledTime(value) {
+    const matches = [...normalize(value).matchAll(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g)];
+    return matches[1] ? matches[1][0] : null;
   }
 
   // Matches bahn.de's duration lines in both the abbreviated ("5min", "5h 5min") and
@@ -845,7 +952,7 @@
   // ponytail: export the pure parsing core for the Node self-check below; browsers never
   // define `module`, so this never runs there and boot() still fires normally.
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine, parseJourney, historyEventLine };
+    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime };
   } else {
     boot();
   }

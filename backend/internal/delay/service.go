@@ -159,14 +159,11 @@ func connectionRisk(legIndex, transferMinutes int, leg model.ItineraryLegResult)
 
 // History proxies the click-through delay-history list straight through to the model
 // service - it's read-only display data, not something the backend needs to reshape.
-func (s *Service) History(trainNumber, station string, days, limit int) ([]byte, int, error) {
+func (s *Service) History(trainNumber, station string, limit int) ([]byte, int, error) {
 	query := url.Values{}
 	query.Set("trainNumber", trainNumber)
 	if station != "" {
 		query.Set("station", station)
-	}
-	if days > 0 {
-		query.Set("days", fmt.Sprintf("%d", days))
 	}
 	if limit > 0 {
 		query.Set("limit", fmt.Sprintf("%d", limit))

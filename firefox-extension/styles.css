@@ -34,14 +34,6 @@
   text-underline-offset: 0.14em;
 }
 
-.bahn-delay-overlay__worst-case-inline {
-  margin-left: 0.2rem;
-  color: #a46100;
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
 .bahn-delay-overlay__modal-backdrop {
   position: fixed;
   z-index: 2147483647;
@@ -86,6 +78,32 @@
 .bahn-delay-overlay__modal-title {
   margin: 0 1.5rem 0.75rem 0;
   font-size: 1.05rem;
+}
+
+.bahn-delay-overlay__modal-subtitle {
+  margin: -0.5rem 0 0.75rem;
+  color: #c62828;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.bahn-delay-overlay__modal-times {
+  margin: 0 0 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.35rem;
+  font-size: 0.9rem;
+}
+
+/* bahn.de's own already-known real-time delay - official data, not our prediction. */
+.bahn-delay-overlay__modal-times--official {
+  background: #fee2e2;
+  color: #7f1d1d;
+}
+
+/* Our own predicted estimate (average or worst-case) - visually distinct from official data. */
+.bahn-delay-overlay__modal-times--prediction {
+  background: #e0e7ff;
+  color: #312e81;
 }
 
 .bahn-delay-overlay__modal-summary {
