@@ -12,7 +12,9 @@ const elements = {
   callsTable: document.querySelector("#calls-table"),
   riskLinesTable: document.querySelector("#risk-lines-table"),
   pollerStatus: document.querySelector("#poller-status"),
-  pollerDot: document.querySelector("#poller-dot")
+  pollerDot: document.querySelector("#poller-dot"),
+  eventsStatus: document.querySelector("#events-status"),
+  eventsTable: document.querySelector("#events-table")
 };
 
 urlInput.value = localStorage.getItem("modelServiceUrl") || urlInput.value;
@@ -237,6 +239,37 @@ async function refreshPollerStatus() {
   }
 }
 
+async function refreshEventsStatus() {
+  try {
+    const status = await fetchJSON("/train-stop-events/status");
+    if (status.state === "unknown") {
+      elements.eventsStatus.innerHTML = `<span class="error">${escapeHTML(status.error)}</span>`;
+      elements.eventsTable.innerHTML = "";
+      return;
+    }
+    elements.eventsStatus.innerHTML = `
+      <div><span>Count</span><strong>${status.count ?? "--"}</strong></div>
+      <div><span>Last update</span><strong>${formatDate(status.lastUpdatedAt)}</strong></div>
+    `;
+    elements.eventsTable.innerHTML = status.latest?.length
+      ? status.latest
+          .map(
+            (e) => `<tr>
+              <td>${escapeHTML(e.train_number ?? "--")}</td>
+              <td>${escapeHTML(e.station_name ?? e.station_id ?? "--")}</td>
+              <td>${formatDate(e.planned_arrival_time)}</td>
+              <td>${formatDate(e.actual_arrival_time)}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4">No events yet.</td></tr>`;
+  } catch (error) {
+    elements.eventsStatus.innerHTML = `<span class="error">${escapeHTML(error.message)}</span>`;
+  } finally {
+    setTimeout(refreshEventsStatus, 30000);
+  }
+}
+
 function refreshAll() {
   refreshCalls();
   refreshRiskLines();
@@ -244,6 +277,7 @@ function refreshAll() {
   pollTrainingStatus();
   pollFetchStatus();
   refreshPollerStatus();
+  refreshEventsStatus();
 }
 
 refreshAll();

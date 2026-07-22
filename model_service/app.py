@@ -16,11 +16,12 @@ import redis
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
-from pymongo import ASCENDING, MongoClient, ReplaceOne
+from pymongo import ASCENDING, DESCENDING, MongoClient, ReplaceOne
 from pymongo.errors import BulkWriteError
 
 from model_service.features import (
     FEATURE_COLUMNS,
+    SPIKE_THRESHOLD_MIN,
     history_stats,
     latest_event_time,
     query_arrival_window,
@@ -96,6 +97,7 @@ class LegEstimate(BaseModel):
     delayMinutesLow: Optional[int] = None
     delayMinutesHigh: Optional[int] = None
     cancellationProbability: Optional[float] = None
+    spikeProbability: Optional[float] = None
     explanation: str
 
 
@@ -117,6 +119,7 @@ class ModelState:
         self.delay_p10_booster: Optional[lgb.Booster] = None
         self.delay_p90_booster: Optional[lgb.Booster] = None
         self.cancel_booster: Optional[lgb.Booster] = None
+        self.spike_booster: Optional[lgb.Booster] = None
         self.category_maps: dict = {}
 
     @property
@@ -140,6 +143,12 @@ class ModelState:
             if p10_path.exists() and p90_path.exists():
                 self.delay_p10_booster = lgb.Booster(model_file=str(p10_path))
                 self.delay_p90_booster = lgb.Booster(model_file=str(p90_path))
+
+            # ponytail: optional for the same reason as p10/p90 - model dirs trained before
+            # the spike head existed still load, estimate_leg just omits spikeProbability.
+            spike_path = model_path / "spike_probability_model.txt"
+            if spike_path.exists():
+                self.spike_booster = lgb.Booster(model_file=str(spike_path))
 
 
 state = ModelState()
@@ -187,6 +196,8 @@ def _ensure_indexes() -> None:
         collection.create_index(
             [("station_name", ASCENDING), (time_field, ASCENDING)], name=f"station_name_{time_field}"
         )
+    # Supports /calls' sort-by-predictedAt-descending + limit.
+    client[MONGO_DATABASE]["predictions"].create_index([("predictedAt", DESCENDING)], name="predicted_at")
 
 
 @app.on_event("startup")
@@ -229,6 +240,30 @@ def poller_status() -> dict:
         "lastRunAt": last_run_at.isoformat(),
         "stationCount": doc.get("station_count"),
         "errors": doc.get("errors") or [],
+    }
+
+
+@app.get("/train-stop-events/status")
+def train_stop_events_status() -> dict:
+    try:
+        client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
+        collection = client[MONGO_DATABASE]["train_stop_events"]
+        count = collection.estimated_document_count()
+        latest = list(
+            collection.find({}, {"_id": 0}).sort("planned_arrival_time", DESCENDING).limit(10)
+        )
+    except Exception as error:  # noqa: BLE001 - surface as "unknown", not a 500
+        return {"state": "unknown", "error": str(error)}
+
+    for doc in latest:
+        for key, value in doc.items():
+            if isinstance(value, datetime):
+                doc[key] = value.isoformat()
+
+    return {
+        "count": count,
+        "lastUpdatedAt": latest[0]["planned_arrival_time"] if latest else None,
+        "latest": latest,
     }
 
 
@@ -712,6 +747,7 @@ def log_prediction(req: PredictRequest, event_time: pd.Timestamp, response: Pred
                         "delayMinutesLow": leg.delayMinutesLow,
                         "delayMinutesHigh": leg.delayMinutesHigh,
                         "cancellationProbability": leg.cancellationProbability,
+                        "spikeProbability": leg.spikeProbability,
                     }
                     for leg in response.legs
                 ],
@@ -752,6 +788,8 @@ def estimate_leg(leg: Leg, features: dict) -> LegEstimate:
         delay_low = max(round(delay_point - spread), 0)
         delay_high = round(delay_point + spread)
 
+    spike_probability = float(state.spike_booster.predict(row)[0]) if state.spike_booster is not None else None
+
     return LegEstimate(
         from_=leg.from_,
         to=leg.to,
@@ -759,6 +797,7 @@ def estimate_leg(leg: Leg, features: dict) -> LegEstimate:
         delayMinutesLow=delay_low,
         delayMinutesHigh=delay_high,
         cancellationProbability=round(cancellation_probability, 4),
+        spikeProbability=round(spike_probability, 4) if spike_probability is not None else None,
         explanation=explain(features),
     )
 
@@ -783,6 +822,8 @@ def explain(features: dict) -> str:
         drivers.append(f"this train averaged {features['train_delay_mean_30d']:.1f} min delay over the last 30 days")
     if features.get("route_cancel_rate_30d"):
         drivers.append(f"{features['route_cancel_rate_30d'] * 100:.0f}% cancellation rate on this route recently")
+    if features.get("route_spike_rate_30d"):
+        drivers.append(f"{features['route_spike_rate_30d'] * 100:.0f}% of recent trips on this route spiked past {SPIKE_THRESHOLD_MIN:.0f} min")
     if not drivers:
         drivers.append("no recent history for this train/route; using global baseline")
     return "; ".join(drivers)

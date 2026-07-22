@@ -77,6 +77,19 @@
       </section>
 
       <section class="admin-card">
+        <h2>train_stop_events</h2>
+        <div class="metrics-row" id="events-status">Loading...</div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Train</th><th>Station</th><th>Planned arrival</th><th>Actual arrival</th></tr>
+            </thead>
+            <tbody id="events-table"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="admin-card">
         <h2>Highest-risk lines</h2>
         <p>Routes with the highest average arrival delay, from real historical <code>train_stop_events</code> data.</p>
         <div class="table-wrap">
