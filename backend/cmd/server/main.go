@@ -3,6 +3,8 @@ package main
 import (
 	"log"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"time"
 
@@ -17,6 +19,7 @@ func main() {
 	mux := http.NewServeMux()
 	handler := api.NewHandler(delay.NewService(modelServiceURL))
 	handler.Register(mux)
+	mux.Handle("/api/admin/", http.StripPrefix("/api/admin", newModelServiceProxy(modelServiceURL)))
 
 	server := &http.Server{
 		Addr:              ":" + addr,
@@ -28,6 +31,14 @@ func main() {
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+func newModelServiceProxy(modelServiceURL string) *httputil.ReverseProxy {
+	target, err := url.Parse(modelServiceURL)
+	if err != nil {
+		log.Fatalf("invalid MODEL_SERVICE_URL %q: %v", modelServiceURL, err)
+	}
+	return httputil.NewSingleHostReverseProxy(target)
 }
 
 func envOrDefault(key, fallback string) string {
