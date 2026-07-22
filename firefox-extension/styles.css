@@ -189,6 +189,13 @@
   font-weight: 700;
 }
 
+.bahn-delay-overlay__price-risk-hint {
+  color: #a46100;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: help;
+}
+
 .bahn-delay-overlay__logo-fixed {
   position: absolute;
   z-index: 2147483647;

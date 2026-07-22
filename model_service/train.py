@@ -11,6 +11,7 @@ import pandas as pd
 from model_service.features import (
     CATEGORICAL_COLUMNS,
     FEATURE_COLUMNS,
+    SPIKE_THRESHOLD_MIN,
     add_rolling_history_features,
     add_schedule_features,
     canonicalize,
@@ -101,11 +102,24 @@ def train_models(
     report(60, "training cancellation model")
     cancel_booster = train_booster(matrix_for(train_frame, category_maps), train_frame["cancelled"], "binary")
 
+    # "Probability of a spike" is its own model, not derived from the mean/quantile heads:
+    # a route with one 159-min outlier in ninety trips and one with five 90-min outliers can
+    # look identical on delayMinutesHigh (both p90 near the outlier), but the second is a much
+    # more frequent risk - training directly on "was this specific trip > threshold" over many
+    # historical rows captures that frequency the same way cancel_booster already does for
+    # cancellations.
+    report(70, "training spike probability model")
+    spike_y = (delay_y > SPIKE_THRESHOLD_MIN).astype(int)
+    spike_booster = train_booster(delay_x, spike_y, "binary")
+
     report(85, "evaluating")
     metrics = {
         "delay_minutes": evaluate_regression(delay_booster, delay_valid, category_maps),
         "delay_minutes_p90": evaluate_quantile(p90_booster, delay_valid, category_maps, alpha=0.9),
-        "cancellation": evaluate_classification(cancel_booster, valid_frame, category_maps),
+        "cancellation": evaluate_classification(cancel_booster, valid_frame, valid_frame["cancelled"], category_maps),
+        "spike_probability": evaluate_classification(
+            spike_booster, delay_valid, (delay_valid["arrival_delay_min"] > SPIKE_THRESHOLD_MIN).astype(int), category_maps
+        ),
         "train_rows": len(train_frame),
         "valid_rows": len(valid_frame),
         "trained_at": datetime.now(UTC).isoformat(),
@@ -117,6 +131,7 @@ def train_models(
     p10_booster.save_model(str(out_dir / "delay_minutes_p10_model.txt"))
     p90_booster.save_model(str(out_dir / "delay_minutes_p90_model.txt"))
     cancel_booster.save_model(str(out_dir / "cancellation_model.txt"))
+    spike_booster.save_model(str(out_dir / "spike_probability_model.txt"))
     (out_dir / "category_maps.json").write_text(json.dumps(category_maps, indent=2), encoding="utf-8")
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     report(100, "done")
@@ -150,11 +165,10 @@ def evaluate_quantile(booster: lgb.Booster, valid_frame: pd.DataFrame, category_
     }
 
 
-def evaluate_classification(booster: lgb.Booster, valid_frame: pd.DataFrame, category_maps: dict) -> dict:
+def evaluate_classification(booster: lgb.Booster, valid_frame: pd.DataFrame, actual: pd.Series, category_maps: dict) -> dict:
     if valid_frame.empty:
         return {"rows": 0}
     prediction = booster.predict(matrix_for(valid_frame, category_maps))
-    actual = valid_frame["cancelled"]
     return {
         "rows": len(valid_frame),
         "base_rate": round(float(actual.mean()), 4),

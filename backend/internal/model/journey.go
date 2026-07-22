@@ -18,6 +18,7 @@ type EstimateResponse struct {
 	TrainNumber                  string               `json:"trainNumber"`
 	TotalEstimatedDelayMinutes   *int                 `json:"totalEstimatedDelayMinutes"`
 	TotalCancellationProbability *float64             `json:"totalCancellationProbability"`
+	TotalSpikeProbability        *float64             `json:"totalSpikeProbability"`
 	Legs                         []JourneyLegEstimate `json:"legs"`
 }
 
@@ -30,6 +31,7 @@ type JourneyLegEstimate struct {
 	EstimatedDelayMinutesLow  *int     `json:"estimatedDelayMinutesLow"`
 	EstimatedDelayMinutesHigh *int     `json:"estimatedDelayMinutesHigh"`
 	CancellationProbability   *float64 `json:"cancellationProbability"`
+	SpikeProbability          *float64 `json:"spikeProbability"`
 	Explanation               string   `json:"explanation"`
 }
 

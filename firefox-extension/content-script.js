@@ -7,6 +7,10 @@
   const MAX_CARD_TEXT_LENGTH = 8000;
   const MAX_CARDS = 8;
   const SCAN_INTERVAL_MS = 2500;
+  // Above this per-journey chance of a 60+ min delay, show a risk-adjusted price - matches
+  // model_service's SPIKE_THRESHOLD_MIN=60 definition of a "spike".
+  const PRICE_RISK_PROBABILITY_THRESHOLD = 0.1;
+  const PRICE_RISK_DISCOUNT = 0.25;
 
   let scanTimer = null;
   const estimatesByTrain = new Map();
@@ -874,6 +878,16 @@
     if (reimbursementEligible && timeTargets.length > 0) {
       attachReimbursementHint(timeTargets[timeTargets.length - 1], copy, hint, meta);
     }
+
+    const spikeProbability = Array.isArray(legSpike)
+      ? legSpike.filter((v) => typeof v === "number").reduce((max, v) => Math.max(max, v), -Infinity)
+      : -Infinity;
+    if (spikeProbability > PRICE_RISK_PROBABILITY_THRESHOLD) {
+      const priceTarget = findPriceTarget(card);
+      if (priceTarget) {
+        attachPriceRiskHint(priceTarget, spikeProbability, copy);
+      }
+    }
   }
 
   function renderDetailTime(timeTarget, plannedTime, delayMinutes, status, hint, meta, copy, info) {
@@ -954,6 +968,63 @@
     timeTarget.append(reimbursement);
   }
 
+  const PRICE_PATTERN = /(\d{1,3}(?:\.\d{3})*,\d{2})\s*€/;
+
+  function parsePriceEUR(text) {
+    const match = PRICE_PATTERN.exec(text || "");
+    if (!match) {
+      return null;
+    }
+    return Number.parseFloat(match[1].replace(/\./g, "").replace(",", "."));
+  }
+
+  function formatPriceEUR(value) {
+    return `${value.toFixed(2).replace(".", ",")} €`;
+  }
+
+  // The one price line on a journey card (e.g. "ab 64,99 €") - found the same way
+  // findTimeTargets locates a time, but never mutated: this only ever appends an
+  // additional badge next to bahn.de's real price, never replaces or recolors it, since
+  // this is a risk-adjusted estimate, not an actual discount bahn.de is granting.
+  function findPriceTarget(card) {
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.parentElement && node.parentElement.closest("[data-delay-overlay-annotated='true']")) {
+        continue;
+      }
+      if (!PRICE_PATTERN.test(node.textContent || "")) {
+        continue;
+      }
+      const parent = node.parentElement;
+      if (parent && normalize(parent.innerText) === normalize(node.textContent)) {
+        return parent;
+      }
+      const hintTarget = document.createElement("span");
+      hintTarget.textContent = node.textContent;
+      node.replaceWith(hintTarget);
+      return hintTarget;
+    }
+    return null;
+  }
+
+  function attachPriceRiskHint(priceTarget, spikeProbability, copy) {
+    const price = parsePriceEUR(priceTarget.textContent);
+    if (price === null) {
+      return;
+    }
+    priceTarget.dataset.delayOverlayAnnotated = "true";
+    const adjustedPrice = formatPriceEUR(price * (1 - PRICE_RISK_DISCOUNT));
+    const probabilityPct = Math.round(spikeProbability * 100);
+
+    const riskHint = document.createElement("span");
+    riskHint.className = "bahn-delay-overlay__price-risk-hint";
+    riskHint.textContent = ` · ${copy.priceRiskMarker(adjustedPrice)}`;
+    riskHint.setAttribute("aria-label", copy.priceRiskHint(probabilityPct, adjustedPrice));
+    riskHint.title = copy.priceRiskHint(probabilityPct, adjustedPrice);
+    priceTarget.append(riskHint);
+  }
+
   function findTimeTargets(card) {
     const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
     const targets = [];
@@ -1019,6 +1090,9 @@
         noData: "Keine Daten für diesen Zug/diese Strecke",
         reimbursementMarker: "25 % Erstattung",
         reimbursementHint: "Voraussichtlich mindestens 60 Min. Verspätung am Ziel. Bei Einzelfahrkarten können 25 % des Fahrpreises erstattet werden.",
+        priceRiskMarker: (adjustedPrice) => `Risikoausgleich: ${adjustedPrice}`,
+        priceRiskHint: (probabilityPct, adjustedPrice) =>
+          `${probabilityPct} % Risiko für eine Verspätung von 60+ Min. Risikoausgleichspreis (−25 %): ${adjustedPrice}.`,
         nonDbLeg: "Kein DB-Zug erkannt (z. B. Thalys/Eurostar/TGV) – keine Verspätungsprognose verfügbar.",
         connectionRiskUnknown: "Anschlussrisiko unbekannt: keine Verspätungsdaten für die vorherige Etappe.",
         connectionRiskHigh: "Anschluss gefährdet: die erwartete Verspätung übersteigt die Umstiegszeit. Der Anschlusszug wartet vermutlich nicht.",
@@ -1050,6 +1124,9 @@
       noData: "No data for this train/route",
       reimbursementMarker: "25% refund",
       reimbursementHint: "Expected arrival delay of at least 60 minutes. Single tickets may qualify for a 25% fare refund.",
+      priceRiskMarker: (adjustedPrice) => `risk-adjusted: ${adjustedPrice}`,
+      priceRiskHint: (probabilityPct, adjustedPrice) =>
+        `${probabilityPct}% chance of a 60+ min delay. Risk-adjusted price (−25%): ${adjustedPrice}.`,
       nonDbLeg: "No DB train detected (e.g. Thalys/Eurostar/TGV) – no delay prediction available.",
       connectionRiskUnknown: "Connection risk unknown: no delay data for the previous leg.",
       connectionRiskHigh: "Connection at risk: the expected delay exceeds the transfer time. The connecting train likely won't wait.",
@@ -1105,7 +1182,7 @@
   // ponytail: export the pure parsing core for the Node self-check below; browsers never
   // define `module`, so this never runs there and boot() still fires normally.
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime };
+    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime, parsePriceEUR, formatPriceEUR };
   } else {
     boot();
   }

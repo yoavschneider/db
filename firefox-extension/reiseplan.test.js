@@ -1,5 +1,5 @@
 const assert = require("assert");
-const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime } = require("./content-script.js");
+const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime, parsePriceEUR, formatPriceEUR } = require("./content-script.js");
 
 // Real per-leg data as scraped from bahn.de's Reiseplan panel for Berlin -> Köln -> Bruxelles -> Lyon
 // (.verbindungs-abschnitt elements; chipText comes from the <ri-transport-chip> shadow root).
@@ -129,5 +129,13 @@ assert.strictEqual(firstScheduledTime("  09:05  "), "09:05");
 
 assert.strictEqual(secondScheduledTime("17:19 17:24"), "17:24");
 assert.strictEqual(secondScheduledTime("17:19"), null);
+
+// The risk-adjusted price hint: parse bahn.de's "ab 64,99 €" price text, apply a 25%
+// discount, and format it back the same German comma-decimal way.
+assert.strictEqual(parsePriceEUR("ab 64,99 €"), 64.99);
+assert.strictEqual(parsePriceEUR("119,00 €"), 119);
+assert.strictEqual(parsePriceEUR("1.234,56 €"), 1234.56);
+assert.strictEqual(parsePriceEUR("4h 4min"), null);
+assert.strictEqual(formatPriceEUR(64.99 * 0.75), "48,74 €");
 
 console.log("reiseplan.test.js: all assertions passed");

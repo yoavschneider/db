@@ -82,6 +82,8 @@ services:
       - "${LANDING_PORT:-3000}:80"
     volumes:
       - ./landing-page/.htpasswd:/etc/nginx/.htpasswd:ro
+    depends_on:
+      - backend
 
 volumes:
   mongo_data:

@@ -43,6 +43,7 @@ type predictLegEstimate struct {
 	DelayMinutesLow         *int     `json:"delayMinutesLow"`
 	DelayMinutesHigh        *int     `json:"delayMinutesHigh"`
 	CancellationProbability *float64 `json:"cancellationProbability"`
+	SpikeProbability        *float64 `json:"spikeProbability"`
 	Explanation             string   `json:"explanation"`
 }
 
@@ -202,8 +203,10 @@ func toEstimateResponse(trainNumber string, parsed predictResponse) model.Estima
 	legEstimates := make([]model.JourneyLegEstimate, 0, len(parsed.Legs))
 	totalDelay := 0
 	survivalProbability := 1.0
+	noSpikeProbability := 1.0
 	haveDelay := false
 	haveCancellation := false
+	haveSpike := false
 
 	for _, leg := range parsed.Legs {
 		if leg.DelayMinutes != nil {
@@ -214,6 +217,10 @@ func toEstimateResponse(trainNumber string, parsed predictResponse) model.Estima
 			survivalProbability *= 1 - *leg.CancellationProbability
 			haveCancellation = true
 		}
+		if leg.SpikeProbability != nil {
+			noSpikeProbability *= 1 - *leg.SpikeProbability
+			haveSpike = true
+		}
 
 		legEstimates = append(legEstimates, model.JourneyLegEstimate{
 			From:                      leg.From,
@@ -222,6 +229,7 @@ func toEstimateResponse(trainNumber string, parsed predictResponse) model.Estima
 			EstimatedDelayMinutesLow:  leg.DelayMinutesLow,
 			EstimatedDelayMinutesHigh: leg.DelayMinutesHigh,
 			CancellationProbability:   leg.CancellationProbability,
+			SpikeProbability:          leg.SpikeProbability,
 			Explanation:               leg.Explanation,
 		})
 	}
@@ -236,6 +244,10 @@ func toEstimateResponse(trainNumber string, parsed predictResponse) model.Estima
 	if haveCancellation {
 		totalCancellation := 1 - survivalProbability
 		response.TotalCancellationProbability = &totalCancellation
+	}
+	if haveSpike {
+		totalSpike := 1 - noSpikeProbability
+		response.TotalSpikeProbability = &totalSpike
 	}
 	return response
 }

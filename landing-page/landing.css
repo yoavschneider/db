@@ -41,6 +41,7 @@ p {
   align-items: baseline;
   gap: 10px;
   margin-bottom: 36px;
+  text-decoration: none;
 }
 
 .hero-mark__db {

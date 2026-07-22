@@ -20,12 +20,20 @@ DE_HOLIDAYS = holidays.Germany()
 
 CATEGORICAL_COLUMNS = ["train_type", "route_key", "station_key", "hour_bucket", "season"]
 
+# A spike ("blows the estimate up") - not just "was late". Distinguishes a route that
+# spiked once from one that spikes repeatedly via route_spike_rate_* below, which a
+# bare max/mean can't: a single 159-min outlier and five 90-min outliers can share the
+# same rolling max and a similar mean, but they are very different risk profiles.
+SPIKE_THRESHOLD_MIN = 60.0
+
 HISTORY_NUMERIC_COLUMNS = [
     "train_delay_mean_7d", "train_delay_mean_30d", "train_delay_mean_90d",
     "route_delay_mean_7d", "route_delay_mean_30d", "route_delay_mean_90d",
     "station_delay_mean_7d", "station_delay_mean_30d", "station_delay_mean_90d",
     "train_delay_std_30d", "route_delay_std_30d", "station_delay_std_30d",
-    "route_cancel_rate_30d",
+    "train_delay_max_30d", "route_delay_max_30d", "station_delay_max_30d",
+    "train_delay_max_90d", "route_delay_max_90d", "station_delay_max_90d",
+    "route_cancel_rate_30d", "route_spike_rate_30d", "route_spike_rate_90d",
 ]
 
 SCHEDULE_NUMERIC_COLUMNS = [
@@ -246,11 +254,26 @@ def add_rolling_history_features(frame: pd.DataFrame, on_progress: Optional[Call
             indexed[f"{prefix}_delay_mean_{label}"] = _assign_rolling(indexed, roll.mean(), ordered_ids_by_col[col])
             if label == "30d":
                 indexed[f"{prefix}_delay_std_{label}"] = _assign_rolling(indexed, roll.std(), ordered_ids_by_col[col])
+            if label in ("30d", "90d"):
+                indexed[f"{prefix}_delay_max_{label}"] = _assign_rolling(indexed, roll.max(), ordered_ids_by_col[col])
         report(f"rolling history features: {label} window done")
     cancel_grouped = indexed.groupby("route_key")
     cancel_roll = cancel_grouped["cancelled"].rolling("30D", min_periods=1, closed="left")
     indexed["route_cancel_rate_30d"] = _assign_rolling(indexed, cancel_roll.mean(), ordered_ids_by_col["route_key"])
-    return indexed.reset_index().drop(columns="_row_id")
+
+    # How often this route spikes, not just whether it ever has - a route that blows past
+    # SPIKE_THRESHOLD_MIN once a quarter and one that does it weekly share a similar rolling
+    # max/mean but are very different risks; NaN (not 0) for cancelled rows so they're excluded
+    # from the rate the same way they're excluded from delay_mean/std/max above.
+    windows_by_label = dict(_WINDOWS)
+    indexed["_is_spike"] = (indexed["arrival_delay_min"] > SPIKE_THRESHOLD_MIN).astype(float)
+    indexed.loc[indexed["arrival_delay_min"].isna(), "_is_spike"] = float("nan")
+    spike_grouped = indexed.groupby("route_key")
+    for label in ("30d", "90d"):
+        spike_roll = spike_grouped["_is_spike"].rolling(windows_by_label[label], min_periods=1, closed="left")
+        indexed[f"route_spike_rate_{label}"] = _assign_rolling(indexed, spike_roll.mean(), ordered_ids_by_col["route_key"])
+
+    return indexed.reset_index().drop(columns=["_row_id", "_is_spike"])
 
 
 def latest_event_time(mongo_uri: str, mongo_database: str) -> Optional[pd.Timestamp]:
@@ -335,6 +358,8 @@ def history_stats(
                         for label, bound in bounds.items()
                     },
                     "std_30d": {"$stdDevSamp": {"$cond": [{"$gte": ["$event_time", bounds["30d"]]}, "$delay", None]}},
+                    "max_30d": {"$max": {"$cond": [{"$gte": ["$event_time", bounds["30d"]]}, "$delay", None]}},
+                    "max_90d": {"$max": {"$cond": [{"$gte": ["$event_time", bounds["90d"]]}, "$delay", None]}},
                     "cancel_rate_30d": {
                         "$avg": {
                             "$cond": [
@@ -343,6 +368,18 @@ def history_stats(
                                 None,
                             ]
                         }
+                    },
+                    **{
+                        f"spike_rate_{label}": {
+                            "$avg": {
+                                "$cond": [
+                                    {"$and": [{"$gte": ["$event_time", bounds[label]]}, {"$ne": ["$delay", None]}]},
+                                    {"$cond": [{"$gt": ["$delay", SPIKE_THRESHOLD_MIN]}, 1, 0]},
+                                    None,
+                                ]
+                            }
+                        }
+                        for label in ("30d", "90d")
                     },
                 }
             },
@@ -361,7 +398,11 @@ def history_stats(
             features[f"{prefix}_delay_mean_{label}"] = stats_by_dimension[prefix].get(f"mean_{label}")
             if label == "30d":
                 features[f"{prefix}_delay_std_{label}"] = stats_by_dimension[prefix].get("std_30d")
+            if label in ("30d", "90d"):
+                features[f"{prefix}_delay_max_{label}"] = stats_by_dimension[prefix].get(f"max_{label}")
     features["route_cancel_rate_30d"] = stats_by_dimension["route"].get("cancel_rate_30d")
+    features["route_spike_rate_30d"] = stats_by_dimension["route"].get("spike_rate_30d")
+    features["route_spike_rate_90d"] = stats_by_dimension["route"].get("spike_rate_90d")
     return features
 
 

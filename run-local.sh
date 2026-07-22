@@ -52,7 +52,7 @@ wait_for_backend() {
 wait_for_landing_page() {
   local attempt
   for attempt in {1..20}; do
-    if curl -fsS "http://localhost:${LANDING_PORT}/landing-page/" >/dev/null 2>&1; then
+    if curl -fsS "http://localhost:${LANDING_PORT}/" >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -68,10 +68,10 @@ print_instructions() {
 Local environment is ready.
 
 Landing page:
-  http://localhost:${LANDING_PORT}/landing-page/
+  http://localhost:${LANDING_PORT}/
 
 Admin page:
-  http://localhost:${LANDING_PORT}/landing-page/admin.html
+  http://localhost:${LANDING_PORT}/admin.html
 
 Backend health:
   http://localhost:${BACKEND_PORT}/health
