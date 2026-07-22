@@ -15,7 +15,8 @@ spec:
         - name: model-service
           image: ghcr.io/yoavschneider/db-model-service:sha-d5a604f
           env:
-            - { name: MONGO_URI, value: "mongodb://mongo:27017" }
+            - name: MONGO_URI
+              valueFrom: { secretKeyRef: { name: mongo-credentials, key: uri } }
             - { name: MONGO_DATABASE, value: db_risk_factor }
             - { name: REDIS_URL, value: "redis://redis:6379/0" }
           ports:
