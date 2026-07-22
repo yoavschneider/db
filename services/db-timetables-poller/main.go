@@ -66,7 +66,9 @@ func main() {
 	collection := client.Database(mongoDB).Collection("train_stop_events")
 	statusCollection := client.Database(mongoDB).Collection("poller_status")
 
-	poller := &poller{clientID: clientID, apiKey: apiKey, http: &http.Client{Timeout: 15 * time.Second}}
+	// ponytail: DB API Marketplace caps us at 60 req/min; pace every call
+	// through a ticker at 59/min instead of tracking a rolling window.
+	poller := &poller{clientID: clientID, apiKey: apiKey, http: &http.Client{Timeout: 15 * time.Second}, limiter: time.NewTicker(time.Minute / 59)}
 
 	pollOnce(poller, collection, statusCollection, stations)
 	ticker := time.NewTicker(10 * time.Minute)
@@ -115,14 +117,28 @@ type poller struct {
 	clientID string
 	apiKey   string
 	http     *http.Client
+	limiter  *time.Ticker
 }
 
+// pollStation re-fetches the current hour's plan plus the previous hour's,
+// so a stop that finished right before the hour rolled over still gets its
+// final "changed" (actual) time merged in from fchg before we stop asking
+// for that hour. fchg has no hour param -- it just returns whatever's
+// currently pending -- so without the previous-hour plan we'd have nothing
+// left to merge those late changes against.
 func (p *poller) pollStation(ctx context.Context, collection *mongo.Collection, eva string) error {
 	now := time.Now().UTC()
 	plan, err := p.fetchTimetable(ctx, "plan/"+eva+"/"+now.Format("060102")+"/"+now.Format("15"))
 	if err != nil {
 		return err
 	}
+	prev := now.Add(-1 * time.Hour)
+	prevPlan, err := p.fetchTimetable(ctx, "plan/"+eva+"/"+prev.Format("060102")+"/"+prev.Format("15"))
+	if err != nil {
+		return err
+	}
+	stops := append(prevPlan.Stops, plan.Stops...)
+
 	changes, err := p.fetchTimetable(ctx, "fchg/"+eva)
 	if err != nil {
 		return err
@@ -132,13 +148,13 @@ func (p *poller) pollStation(ctx context.Context, collection *mongo.Collection, 
 		changeByID[s.ID] = s
 	}
 
-	for _, s := range plan.Stops {
+	for _, s := range stops {
 		if c, ok := changeByID[s.ID]; ok {
 			mergeChange(s.AR, c.AR)
 			mergeChange(s.DP, c.DP)
 		}
 		doc, ok := toStopEvent(eva, s)
-		if !ok {
+		if !ok || !finished(doc, now) {
 			continue
 		}
 		filter := bson.M{"train_id": doc["train_id"], "station_id": eva, "stop_sequence": doc["stop_sequence"]}
@@ -238,6 +254,22 @@ func toStopEvent(eva string, s stop) (bson.M, bool) {
 	}, true
 }
 
+// finished reports whether a stop is done: cancelled (a final outcome the
+// moment IRIS reports it), or its last actual event time has already passed.
+// Bare plan entries with no confirmed actual time yet are not finished.
+func finished(doc bson.M, now time.Time) bool {
+	if doc["cancelled"] == 1 {
+		return true
+	}
+	if t, ok := doc["actual_departure_time"].(time.Time); ok {
+		return !t.After(now)
+	}
+	if t, ok := doc["actual_arrival_time"].(time.Time); ok {
+		return !t.After(now)
+	}
+	return false
+}
+
 func eventPlanned(e *event) string {
 	if e == nil {
 		return ""
@@ -264,6 +296,11 @@ func nilIfZero(t time.Time, ok bool) interface{} {
 }
 
 func (p *poller) fetchTimetable(ctx context.Context, path string) (*timetable, error) {
+	select {
+	case <-p.limiter.C:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	url := "https://apis.deutschebahn.com/db-api-marketplace/apis/timetables/v1/" + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
