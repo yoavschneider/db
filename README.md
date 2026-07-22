@@ -288,6 +288,10 @@ Then open:
 http://localhost:3000/landing-page/
 ```
 
+## Deployment
+
+`k8s/` has manifests for `mongo`, `model-service`, `backend`, and `landing-page` (Basic Auth on `/admin` via an `admin-auth` Secret — see `k8s/secrets.example.yaml`). There is no Ingress manifest in this repo: whatever fronts the public site (e.g. `yoavschneider.dev/projects/db`) and routes to the `landing-page` Service lives outside this repo. `landing-page/nginx.conf` matches routes at root (`/`, `/admin`), so that outer proxy must strip the `/projects/db` prefix before forwarding — otherwise sub-paths like `/projects/db/admin` 404 even though the root path loads fine.
+
 ## Next Steps
 
 1. Add weather forecast features along the route (Open-Meteo, then DWD).

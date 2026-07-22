@@ -11,7 +11,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
     strategy:
       matrix:
@@ -37,6 +37,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Set Short SHA
+        id: sha
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -44,4 +48,24 @@ jobs:
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/db-${{ matrix.image }}:latest
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/db-${{ matrix.image }}:${{ github.sha }}
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/db-${{ matrix.image }}:sha-${{ steps.sha.outputs.short }}
+
+      # Flux only rolls out on a manifest diff, so :latest + imagePullPolicy
+      # Always was never enough on its own — point the manifest at this
+      # build's immutable tag so Flux has something to react to.
+      - name: Bump Deployment Image Tag
+        run: |
+          sed -i "s#image: ${{ env.REGISTRY }}/${{ github.repository_owner }}/db-${{ matrix.image }}:.*#image: ${{ env.REGISTRY }}/${{ github.repository_owner }}/db-${{ matrix.image }}:sha-${{ steps.sha.outputs.short }}#" k8s/${{ matrix.image }}.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add k8s/${{ matrix.image }}.yaml
+          git diff --cached --quiet && exit 0
+          git commit -m "chore: deploy ${{ matrix.image }} sha-${{ steps.sha.outputs.short }} [skip ci]"
+          # matrix jobs push to main concurrently; retry on races from other images landing first
+          for i in 1 2 3 4 5; do
+            git push && exit 0
+            git fetch origin main
+            git rebase origin/main
+            sleep $((RANDOM % 5))
+          done
+          exit 1
