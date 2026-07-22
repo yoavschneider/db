@@ -5,9 +5,7 @@
   "description": "Annotates bahn.de train search results with estimated delays from a local backend.",
   "permissions": [
     "*://*.bahn.de/*",
-    "http://localhost:8080/*",
-    "http://127.0.0.1:8080/*",
-    "https://localhost:8080/*"
+    "https://yoavschneider.dev/db/api/*"
   ],
   "background": {
     "scripts": [
@@ -31,7 +29,7 @@
   ],
   "browser_specific_settings": {
     "gecko": {
-      "id": "bahn-delay-overlay@example.local"
+      "id": "bahn-delay-overlay@yoavschneider.dev"
     }
   }
 }

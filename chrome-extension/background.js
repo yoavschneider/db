@@ -1,4 +1,4 @@
-const API_BASE = "http://127.0.0.1:8080/api/v1";
+const API_BASE = "https://yoavschneider.dev/db/api/v1";
 const ENDPOINTS = {
   "estimate-delay": { method: "POST", url: `${API_BASE}/estimate`, payloadKey: "journey" },
   "estimate-itinerary": { method: "POST", url: `${API_BASE}/estimate-itinerary`, payloadKey: "itinerary" },
@@ -34,10 +34,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       sendResponse({ ok: true, estimate: await response.json() });
     } catch (error) {
-      console.error("[bahn-delay-overlay] Could not reach the local backend:", error);
+      console.error("[bahn-delay-overlay] Could not reach the backend:", error);
       sendResponse({
         ok: false,
-        error: "Could not reach the local backend: " + error.message
+        error: "Could not reach the backend: " + error.message
       });
     }
   })();
