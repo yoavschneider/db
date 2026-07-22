@@ -112,6 +112,22 @@ h1 {
   background: #fff5f5;
 }
 
+.install-link--disabled {
+  cursor: default;
+  opacity: 0.5;
+  border-color: var(--line);
+}
+
+.install-link--disabled:hover {
+  background: #fff;
+}
+
+.install-link__badge {
+  font-weight: 400;
+  font-size: 0.75rem;
+  color: var(--ink);
+}
+
 .section-inner {
   max-width: 720px;
   margin: 0 auto;
