@@ -13,7 +13,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: ghcr.io/yoavschneider/db-backend:sha-c2a8e5c
+          image: ghcr.io/yoavschneider/db-backend:sha-c80359f
           env:
             - { name: MODEL_SERVICE_URL, value: "http://model-service:8090" }
           ports:
