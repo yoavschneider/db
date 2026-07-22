@@ -13,7 +13,7 @@ spec:
     spec:
       containers:
         - name: db-timetables-poller
-          image: ghcr.io/yoavschneider/db-db-timetables-poller:sha-1e90a3a
+          image: ghcr.io/yoavschneider/db-db-timetables-poller:sha-d5a604f
           env:
             - { name: MONGO_URI, value: "mongodb://mongo:27017" }
             - { name: MONGO_DATABASE, value: db_risk_factor }
