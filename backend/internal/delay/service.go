@@ -182,6 +182,22 @@ func (s *Service) History(trainNumber, station string, limit int) ([]byte, int, 
 	return body, resp.StatusCode, nil
 }
 
+// Stats proxies the landing page's trip-count/accumulated-delay totals straight through
+// to the model service, which caches the underlying aggregation for a day.
+func (s *Service) Stats() ([]byte, int, error) {
+	resp, err := s.httpClient.Get(s.modelServiceURL + "/stats")
+	if err != nil {
+		return nil, 0, fmt.Errorf("call model service: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read model service response: %w", err)
+	}
+	return body, resp.StatusCode, nil
+}
+
 func toEstimateResponse(trainNumber string, parsed predictResponse) model.EstimateResponse {
 	legEstimates := make([]model.JourneyLegEstimate, 0, len(parsed.Legs))
 	totalDelay := 0

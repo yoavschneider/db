@@ -12,7 +12,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pymongo import ASCENDING, MongoClient
+from pymongo import ASCENDING, MongoClient, ReplaceOne
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -51,10 +51,13 @@ def json_document(path: Path) -> dict[str, object]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def replace_collection(database, name: str, documents: list[dict[str, object]]) -> None:
-    database[name].delete_many({})
-    if documents:
-        database[name].insert_many(documents)
+def replace_collection(database, name: str, documents: list[dict[str, object]], key_fields: tuple[str, ...]) -> None:
+    # Upsert by key instead of delete_many+insert_many - a failed/slow run would
+    # otherwise leave the collection empty while re-inserting.
+    if not documents:
+        return
+    operations = [ReplaceOne({field: doc[field] for field in key_fields}, doc, upsert=True) for doc in documents]
+    database[name].bulk_write(operations, ordered=False)
 
 
 def main() -> None:
@@ -64,8 +67,9 @@ def main() -> None:
 
     historical_events = csv_documents(Path(TRAIN_STOP_EVENTS_CSV))
     future_timetable = csv_documents(ROOT_DIR / "data/sample/future_timetable_sample.csv")
-    replace_collection(database, "train_stop_events", historical_events)
-    replace_collection(database, "future_timetable", future_timetable)
+    stop_event_keys = ("service_date", "train_id", "station_id", "stop_sequence")
+    replace_collection(database, "train_stop_events", historical_events, stop_event_keys)
+    replace_collection(database, "future_timetable", future_timetable, stop_event_keys)
 
     models = []
     metrics = []
@@ -93,8 +97,8 @@ def main() -> None:
                 "imported_at": datetime.now(UTC),
             }
         )
-    replace_collection(database, "models", models)
-    replace_collection(database, "model_metrics", metrics)
+    replace_collection(database, "models", models, ("target",))
+    replace_collection(database, "model_metrics", metrics, ("target",))
 
     database.train_stop_events.create_index(
         [("service_date", ASCENDING), ("train_id", ASCENDING), ("station_id", ASCENDING), ("stop_sequence", ASCENDING)],

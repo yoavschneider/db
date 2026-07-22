@@ -1,0 +1,23 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db-timetables-poller
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: db-timetables-poller }
+  template:
+    metadata:
+      labels: { app: db-timetables-poller }
+    spec:
+      containers:
+        - name: db-timetables-poller
+          image: ghcr.io/yoavschneider/db-db-timetables-poller:latest
+          env:
+            - { name: MONGO_URI, value: "mongodb://mongo:27017" }
+            - { name: MONGO_DATABASE, value: db_risk_factor }
+            - name: DB_CLIENT_ID
+              valueFrom: { secretKeyRef: { name: db-api-credentials, key: client-id } }
+            - name: DB_API_KEY
+              valueFrom: { secretKeyRef: { name: db-api-credentials, key: api-key } }
+            - { name: DB_TIMETABLES_STATIONS, valueFrom: { configMapKeyRef: { name: db-timetables-poller, key: stations } } }

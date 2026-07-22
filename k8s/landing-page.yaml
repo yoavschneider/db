@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: landing-page
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: landing-page }
+  template:
+    metadata:
+      labels: { app: landing-page }
+    spec:
+      containers:
+        - name: landing-page
+          image: ghcr.io/yoavschneider/db-landing-page:latest
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - { name: admin-auth, mountPath: /etc/nginx/.htpasswd, subPath: .htpasswd }
+      volumes:
+        - name: admin-auth
+          secret: { secretName: admin-auth }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: landing-page
+spec:
+  selector: { app: landing-page }
+  ports:
+    - { port: 80, targetPort: 80 }

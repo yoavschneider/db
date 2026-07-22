@@ -18,7 +18,6 @@
   color: #c62828;
 }
 
-.bahn-delay-overlay__time-hint--no-data,
 .bahn-delay-overlay__time-hint--risk-unknown {
   color: #6b7280;
 }
@@ -75,13 +74,49 @@
   background: #f3f4f6;
 }
 
+.bahn-delay-overlay__modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0 1.75rem 0.75rem 0;
+}
+
+.bahn-delay-overlay__modal-gauge {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.bahn-delay-overlay__modal-gauge-ring {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bahn-delay-overlay__modal-gauge-label {
+  position: absolute;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #7f1d1d;
+}
+
+.bahn-delay-overlay__modal-gauge-caption {
+  font-size: 0.7rem;
+  color: #6b7280;
+  text-align: center;
+}
+
 .bahn-delay-overlay__modal-title {
-  margin: 0 1.5rem 0.75rem 0;
+  margin: 0 0 0.25rem;
   font-size: 1.05rem;
 }
 
 .bahn-delay-overlay__modal-subtitle {
-  margin: -0.5rem 0 0.75rem;
+  margin: 0;
   color: #c62828;
   font-size: 0.95rem;
   font-weight: 600;
@@ -94,26 +129,16 @@
   font-size: 0.9rem;
 }
 
-/* bahn.de's own already-known real-time delay - official data, not our prediction. */
-.bahn-delay-overlay__modal-times--official {
-  background: #fee2e2;
-  color: #7f1d1d;
-}
-
-/* Our own predicted estimate (average or worst-case) - visually distinct from official data. */
+/* Our own predicted estimate (average delay) - visually distinct from official/actual data. */
 .bahn-delay-overlay__modal-times--prediction {
   background: #e0e7ff;
   color: #312e81;
 }
 
-.bahn-delay-overlay__modal-summary {
-  margin: 0 0 1rem;
-  padding: 0.625rem 0.75rem;
-  border-radius: 0.35rem;
-  background: #f3f4f6;
-  font-family: inherit;
-  font-size: 0.875rem;
-  white-space: pre-line;
+.bahn-delay-overlay__modal-disclaimer {
+  margin: 0 0 0.75rem;
+  color: #6b7280;
+  font-size: 0.75rem;
 }
 
 .bahn-delay-overlay__modal-history-heading {
@@ -156,4 +181,45 @@
   color: #a46100;
   font-size: 0.85rem;
   font-weight: 700;
+}
+
+.bahn-delay-overlay__logo-fixed {
+  position: absolute;
+  z-index: 2147483647;
+  pointer-events: none;
+}
+
+.bahn-delay-overlay__logo-strike {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.bahn-delay-overlay__logo-strike::before {
+  content: "";
+  position: absolute;
+  left: -8%;
+  top: 50%;
+  width: 116%;
+  height: 3px;
+  background: #c62828;
+  transform: rotate(-20deg);
+  transform-origin: center;
+}
+
+.bahn-delay-overlay__logo-delta {
+  position: absolute;
+  right: -0.5rem;
+  bottom: -0.55rem;
+  z-index: 2147483647;
+  pointer-events: auto;
+  padding: 0.05rem 0.3rem;
+  border-radius: 999px;
+  background: #c62828;
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 800;
+  line-height: 1.3;
+  text-decoration: none;
+  box-shadow: 0 0.1rem 0.3rem rgba(0, 0, 0, 0.3);
 }

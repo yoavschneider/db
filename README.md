@@ -53,7 +53,7 @@ train + station + planned time + prediction horizon -> delay/cancellation risk
 │   └── db_delay_predictor/        # Original empirical-baseline Python starter kit
 ├── requirements.txt
 ├── requirements-model-service.txt
-├── docker-compose.yml              # mongo, mongo-seed, model-service, backend, landing-page
+├── docker-compose.yml              # mongo, model-service, backend, landing-page
 └── run-local.sh                    # Wraps `docker compose up` for the four long-running services
 ```
 
@@ -143,7 +143,7 @@ python -m db_delay_predictor.train --input data/sample/train_stop_events_sample.
 
 ## Run Everything With Docker Compose
 
-`docker-compose.yml` defines the whole stack: `mongo`, `model-service`, `backend`, `landing-page`, plus an optional one-off `mongo-seed` job. `./run-local.sh` is a thin wrapper around it that also packages the Firefox extension and waits for each service's health check:
+`docker-compose.yml` defines the whole stack: `mongo`, `model-service`, `backend`, `landing-page`. `./run-local.sh` is a thin wrapper around it that also packages the Firefox extension and waits for each service's health check:
 
 ```bash
 ./run-local.sh
@@ -156,12 +156,6 @@ docker compose up --build -d mongo model-service backend landing-page
 ```
 
 MongoDB is available at `mongodb://localhost:27018` by default (set `MONGO_PORT` to choose a different host port), persisted in the Docker volume `mongo_data`, database `db_risk_factor`. `model_service` reads its training data from Mongo's `train_stop_events` collection when it has rows, falling back to the checked-in CSV sample otherwise (see [Model Service](#model-service-lightgbm)).
-
-`mongo-seed` is **not** started automatically — it does a full replace of `train_stop_events`/`future_timetable`/`models`/`model_metrics` from the checked-in sample files, which would overwrite any real data you fetched. Run it manually only when you want the sample data loaded (e.g. a completely fresh environment):
-
-```bash
-docker compose run --rm mongo-seed
-```
 
 To open a Mongo shell:
 

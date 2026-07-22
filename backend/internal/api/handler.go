@@ -24,6 +24,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/estimate", h.handleEstimate)
 	mux.HandleFunc("/api/v1/estimate-itinerary", h.handleEstimateItinerary)
 	mux.HandleFunc("/api/v1/history", h.handleHistory)
+	mux.HandleFunc("/api/v1/stats", h.handleStats)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -120,6 +121,28 @@ func (h *Handler) handleHistory(w http.ResponseWriter, r *http.Request) {
 	body, status, err := h.delayService.History(trainNumber, station, limit)
 	if err != nil {
 		log.Printf("history failed for train %s: %v", trainNumber, err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func (h *Handler) handleStats(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		writeNoContent(w)
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+
+	body, status, err := h.delayService.Stats()
+	if err != nil {
+		log.Printf("stats failed: %v", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}

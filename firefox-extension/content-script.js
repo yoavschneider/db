@@ -11,12 +11,141 @@
   let scanTimer = null;
   const estimatesByTrain = new Map();
 
+  // ponytail: real per-train predictions are currently unavailable (see [no-data] changes
+  // above), so this overlay on bahn.de's own header logo just proves the extension is
+  // running and gives a rough network-wide average instead. Swap AVERAGE_DELAY_MINUTES
+  // for a live average once backend data is back.
+  const AVERAGE_DELAY_MINUTES = 6;
+  const PLUGIN_WEBSITE_URL = "#"; // TBD
+
+  let logoOverlayEl = null;
+
   function boot() {
+    repositionLogoOverlay();
+    observeLogo();
+    window.addEventListener("resize", scheduleReposition);
     scan();
     scanTimer = window.setInterval(scan, SCAN_INTERVAL_MS);
   }
 
+  // bahn.de's SPA replaces/re-renders the header on navigation and hydration, which can
+  // swap out the logo node (or just move it) well before the next SCAN_INTERVAL_MS poll
+  // would catch it - watch for that and reposition immediately instead of waiting.
+  let repositionScheduled = false;
+  function scheduleReposition() {
+    if (repositionScheduled) {
+      return;
+    }
+    repositionScheduled = true;
+    requestAnimationFrame(() => {
+      repositionScheduled = false;
+      repositionLogoOverlay();
+    });
+  }
+
+  function observeLogo() {
+    new MutationObserver(scheduleReposition).observe(document.body, { childList: true, subtree: true });
+  }
+
+  // bahn.de serves the logo as legacy "a.head__logo" markup pre-hydration, then swaps it
+  // for its own Vue design-system icon (class "icon-db_rect") once the SPA takes over -
+  // try both, and use the icon's clickable ancestor for a sane bounding box since the icon
+  // itself is just the glyph.
+  const LOGO_SELECTORS = ["a.head__logo", ".icon-db_rect"];
+
+  function findVisibleLogo() {
+    for (const selector of LOGO_SELECTORS) {
+      const match = Array.from(document.querySelectorAll(selector)).find(
+        (el) => el.offsetWidth > 0 && el.offsetHeight > 0
+      );
+      if (match) {
+        return match.closest("a, button") || match;
+      }
+    }
+    return null;
+  }
+
+  // Positioned as an absolutely-placed overlay tracking the logo's document position
+  // (getBoundingClientRect + scroll offset) instead of being appended as a child of
+  // bahn.de's own logo element - that avoids fighting bahn.de's own CSS (position/overflow/
+  // stacking context) on an element we don't control. Absolute (not fixed) so it scrolls
+  // natively with the page in the same paint as the real logo, instead of us re-computing
+  // its position on every scroll event a frame late.
+  function ensureLogoOverlayEl() {
+    if (logoOverlayEl) {
+      return logoOverlayEl;
+    }
+    const el = document.createElement("div");
+    el.className = "bahn-delay-overlay__logo-fixed";
+
+    const strike = document.createElement("span");
+    strike.className = "bahn-delay-overlay__logo-strike";
+
+    // A separate link (not the logo's own href="/") so hovering/clicking it points to the
+    // plugin site instead of navigating home; stopPropagation keeps that click from also
+    // triggering the logo's own home-navigation.
+    const delta = document.createElement("a");
+    delta.className = "bahn-delay-overlay__logo-delta";
+    delta.href = PLUGIN_WEBSITE_URL;
+    delta.target = "_blank";
+    delta.rel = "noopener noreferrer";
+    delta.title = "Bahn Delay Overlay";
+    delta.textContent = `+${AVERAGE_DELAY_MINUTES}`;
+    delta.addEventListener("click", (event) => event.stopPropagation());
+
+    el.append(strike, delta);
+    document.body.append(el);
+    logoOverlayEl = el;
+    return el;
+  }
+
+  function repositionLogoOverlay() {
+    const logo = findVisibleLogo();
+    const overlay = ensureLogoOverlayEl();
+    if (!logo) {
+      overlay.style.display = "none";
+      return;
+    }
+    // Some bahn.de element (sticky header, cookie banner, ...) sits at the same max
+    // z-index - on a tie, whichever is LAST in the DOM paints on top. Re-appending on
+    // every reposition keeps this overlay last no matter what the SPA inserts later.
+    if (document.body.lastElementChild !== overlay) {
+      document.body.append(overlay);
+    }
+    const rect = logo.getBoundingClientRect();
+    overlay.style.display = "block";
+    overlay.style.left = `${rect.left + window.scrollX}px`;
+    overlay.style.top = `${rect.top + window.scrollY}px`;
+    overlay.style.width = `${rect.width}px`;
+    overlay.style.height = `${rect.height}px`;
+  }
+
   async function scan() {
+    repositionLogoOverlay();
+
+    // Reiseplan panels first: they carry the richer per-leg estimate (bahn.de's own official
+    // times, not just our prediction). Once a summary row's time target is annotated it's
+    // never revisited (see findTimeTargets), so the summary row must see this richer cache
+    // BEFORE its own pass below, or it freezes onto its own poorer, separately-fetched
+    // estimate forever and the two views permanently disagree on the same train's numbers.
+    const reiseplanCards = findReiseplanCards();
+    console.debug("[bahn-delay-overlay] scan found", reiseplanCards.length, "reiseplan card(s)");
+    for (const card of reiseplanCards) {
+      if (card.dataset.delayOverlayProcessed === "true") {
+        continue;
+      }
+      const legs = parseReiseplanLegs(card);
+      if (legs.some((leg) => leg.chipPending)) {
+        continue; // train-number chip hasn't hydrated yet - retry on the next scan tick
+      }
+      card.dataset.delayOverlayProcessed = "true";
+      try {
+        await handleReiseplanCard(card, legs);
+      } catch (error) {
+        console.error("[bahn-delay-overlay] reiseplan card processing failed", error);
+      }
+    }
+
     const candidates = findJourneyCards();
     console.debug("[bahn-delay-overlay] scan found", candidates.length, "journey card(s)");
     for (const card of candidates) {
@@ -42,31 +171,13 @@
         const estimate = await fetchEstimate(journey);
         renderEstimate(card, journey, estimate);
       } catch (error) {
+        // No data available - just leave the page as bahn.de rendered it, no "unavailable" clutter.
         console.error("[bahn-delay-overlay] estimate failed for", journey.trainNumber, error);
-        renderError(card, error, journey);
       }
     }
 
     for (const [, { trainNumber, estimate }] of estimatesByTrain) {
       applyEstimateToTrain(trainNumber, estimate);
-    }
-
-    const reiseplanCards = findReiseplanCards();
-    console.debug("[bahn-delay-overlay] scan found", reiseplanCards.length, "reiseplan card(s)");
-    for (const card of reiseplanCards) {
-      if (card.dataset.delayOverlayProcessed === "true") {
-        continue;
-      }
-      const legs = parseReiseplanLegs(card);
-      if (legs.some((leg) => leg.chipPending)) {
-        continue; // train-number chip hasn't hydrated yet - retry on the next scan tick
-      }
-      card.dataset.delayOverlayProcessed = "true";
-      try {
-        await handleReiseplanCard(card, legs);
-      } catch (error) {
-        console.error("[bahn-delay-overlay] reiseplan card processing failed", error);
-      }
     }
   }
 
@@ -228,12 +339,8 @@
     try {
       response = await fetchItineraryEstimate(legs);
     } catch (error) {
+      // No data available - just leave the page as bahn.de rendered it, no "unavailable" clutter.
       console.error("[bahn-delay-overlay] itinerary estimate failed", error);
-      for (const leg of legs) {
-        for (const target of [leg.departureTimeTarget, leg.arrivalTimeTarget]) {
-          appendMarker(target, "bahn-delay-overlay__time-hint--no-data", copy.unavailableMarker, `${copy.unavailable}\n${error.message}`);
-        }
-      }
       return;
     }
 
@@ -253,20 +360,49 @@
       // time to catch their train, not our estimate of when it might actually leave.
       applyTarget(leg.departureTimeTarget, info, leg, copy, { isDeparture: true, modalInfo });
       applyTarget(leg.arrivalTimeTarget, arrivalInfo, leg, copy, { isDeparture: false, modalInfo });
+
+      // The collapsed summary row (a separate DOM element for the same train) and this
+      // expanded Reiseplan panel used to fetch the same train's estimate independently via
+      // two different endpoints, showing genuinely different modals (this Reiseplan panel
+      // has bahn.de's own official departure/arrival times; the summary row never captured
+      // those and fell back to guessing from its own prediction). Cache the FULL modalInfo
+      // (not just the bare numbers) so the summary row's scan reuses this richer version
+      // outright instead of rebuilding an inferior one from scratch.
+      cacheLegEstimate(leg, info, modalInfo, copy);
+    });
+  }
+
+  function cacheLegEstimate(leg, info, modalInfo, copy) {
+    if (!leg.trainNumber) {
+      return;
+    }
+    const legDelays = [info && info.kind === "inline" ? info.delayMinutes : null];
+    const legDelaysHigh = [info && info.kind === "inline" ? info.worstCase : null];
+    const meta = { trainNumber: leg.trainNumber, from: leg.from, to: leg.to };
+    const reimbursementEligible = typeof legDelays[0] === "number" && legDelays[0] >= 60;
+    estimatesByTrain.set(canonicalTrainNumber(leg.trainNumber), {
+      trainNumber: leg.trainNumber,
+      estimate: { hint: info ? info.hint : copy.noData, legDelays, legDelaysHigh, copy, reimbursementEligible, meta, modalInfo }
     });
   }
 
   function buildModalInfo(leg, info, copy) {
     return {
       hint: info ? info.hint : null,
-      departure: { plannedTime: leg.departureTime, actualTime: leg.departureActualTime },
       arrival: {
         plannedTime: leg.arrivalTime,
         actualTime: leg.arrivalActualTime,
         delayMinutes: info && info.kind === "inline" ? info.delayMinutes : null,
-        worstCase: info && info.kind === "inline" ? info.worstCase : null
+        worstCase: info && info.kind === "inline" ? info.worstCase : null,
+        cancellationProbability: info && info.kind === "inline" ? info.cancellationProbability : null
       }
     };
+  }
+
+  // Shared by the Reiseplan per-leg modal and the single-leg summary-row modal, so both
+  // entry points into openDetailModal show the same summary line in the same format.
+  function legSummaryLine(trainNumber, total, cancellationProbability, copy) {
+    return `${trainNumber}: +${total} ${copy.minute}, ${Math.round((cancellationProbability || 0) * 100)}% ${copy.cancellationRisk}`;
   }
 
   function legDisplayInfo(leg, legResult, copy) {
@@ -274,23 +410,22 @@
       return null;
     }
     if (!leg.trainNumber) {
-      return { kind: "marker", markerClass: "bahn-delay-overlay__time-hint--no-data", label: copy.unavailableMarker, hint: copy.nonDbLeg };
+      return null; // non-DB leg, no prediction possible - stay silent, don't label it "unavailable"
     }
 
     const total = typeof legResult.estimatedDelayMinutes === "number" ? legResult.estimatedDelayMinutes : null;
     if (total === null) {
-      return { kind: "marker", markerClass: "bahn-delay-overlay__time-hint--delayed", label: copy.unavailableMarker, hint: copy.noData };
+      return null; // no data for this train/route - stay silent
     }
 
-    const hint = `${leg.trainNumber}: +${total} ${copy.minute}, ${
-      Math.round((legResult.cancellationProbability || 0) * 100)
-    }% ${copy.cancellationRisk}`;
+    const hint = legSummaryLine(leg.trainNumber, total, legResult.cancellationProbability, copy);
     return {
       kind: "inline",
       status: total === 0 ? "on-time" : "delayed",
       hint,
       delayMinutes: total,
-      worstCase: legResult.estimatedDelayMinutesHigh
+      worstCase: legResult.estimatedDelayMinutesHigh,
+      cancellationProbability: legResult.cancellationProbability
     };
   }
 
@@ -373,41 +508,33 @@
   // has one, else our own prediction (average + worst case). Returns [] when there's
   // nothing at all to say about that point (e.g. departure hasn't happened yet and we don't
   // predict departure delay ourselves).
-  function renderTimeSection(point, heading, copy) {
-    if (!point || !point.plannedTime) {
-      return [];
-    }
+  // Circular progress-ring gauge for the arrival cancellation chance, positioned top-right
+  // of the modal - all interpolated values here are numbers we computed ourselves (never
+  // user/page-controlled text), so building it via innerHTML is safe.
+  function renderCancellationGauge(cancelPct, copy) {
+    const size = 64;
+    const stroke = 6;
+    const radius = (size - stroke) / 2;
+    const circumference = 2 * Math.PI * radius;
+    const offset = circumference * (1 - Math.min(Math.max(cancelPct, 0), 100) / 100);
 
-    const lines = [];
-    if (point.actualTime && point.actualTime !== point.plannedTime) {
-      const officialLine = document.createElement("p");
-      officialLine.className = "bahn-delay-overlay__modal-times bahn-delay-overlay__modal-times--official";
-      officialLine.textContent = `${point.plannedTime} → ${point.actualTime}`;
-      lines.push(officialLine);
-    } else if (typeof point.delayMinutes === "number") {
-      const predictedLine = document.createElement("p");
-      predictedLine.className = "bahn-delay-overlay__modal-times bahn-delay-overlay__modal-times--prediction";
-      predictedLine.textContent = `${point.plannedTime} → ${formatEstimatedTime(point.plannedTime, point.delayMinutes)}`;
-      lines.push(predictedLine);
-
-      if (typeof point.worstCase === "number" && point.worstCase > point.delayMinutes) {
-        const worstCaseLine = document.createElement("p");
-        worstCaseLine.className = "bahn-delay-overlay__modal-times bahn-delay-overlay__modal-times--prediction";
-        worstCaseLine.textContent = copy.worstCaseSentence(
-          formatEstimatedTime(point.plannedTime, point.worstCase),
-          point.delayMinutes
-        );
-        lines.push(worstCaseLine);
-      }
-    }
-
-    if (!lines.length) {
-      return [];
-    }
-    const sectionHeading = document.createElement("h4");
-    sectionHeading.className = "bahn-delay-overlay__modal-history-heading";
-    sectionHeading.textContent = heading;
-    return [sectionHeading, ...lines];
+    const wrapper = document.createElement("div");
+    wrapper.className = "bahn-delay-overlay__modal-gauge";
+    wrapper.setAttribute("role", "img");
+    wrapper.setAttribute("aria-label", `${cancelPct}% ${copy.cancellationRisk}`);
+    wrapper.innerHTML = `
+      <div class="bahn-delay-overlay__modal-gauge-ring">
+        <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+          <circle cx="${size / 2}" cy="${size / 2}" r="${radius}" fill="none" stroke="#e5e7eb" stroke-width="${stroke}" />
+          <circle cx="${size / 2}" cy="${size / 2}" r="${radius}" fill="none" stroke="#c62828" stroke-width="${stroke}"
+            stroke-dasharray="${circumference}" stroke-dashoffset="${offset}" stroke-linecap="round"
+            transform="rotate(-90 ${size / 2} ${size / 2})" />
+        </svg>
+        <span class="bahn-delay-overlay__modal-gauge-label">${cancelPct}%</span>
+      </div>
+      <span class="bahn-delay-overlay__modal-gauge-caption">${copy.cancellationRisk}</span>
+    `;
+    return wrapper;
   }
 
   async function openDetailModal(leg, info, copy) {
@@ -438,27 +565,62 @@
     title.className = "bahn-delay-overlay__modal-title";
     title.textContent = `${leg.from || "?"} → ${leg.to || "?"}`;
 
-    const elements = [closeButton, title];
-
-    const arrivalWorstTime = info.arrival && typeof info.arrival.worstCase === "number"
-      ? formatEstimatedTime(info.arrival.plannedTime, info.arrival.worstCase)
+    const cancellationProbability = info.arrival && typeof info.arrival.cancellationProbability === "number"
+      ? info.arrival.cancellationProbability
       : null;
-    if (arrivalWorstTime) {
+    const gauge = cancellationProbability !== null
+      ? renderCancellationGauge(Math.round(cancellationProbability * 100), copy)
+      : null;
+
+    // Worst-case prediction by default, but once bahn.de has acknowledged a real delay
+    // (actualTime known) that's ground truth - show it instead so title and body agree.
+    const hasOfficialArrival = info.arrival && info.arrival.actualTime && info.arrival.actualTime !== info.arrival.plannedTime;
+    const subtitleText = hasOfficialArrival
+      ? copy.arrivalActualSubtitle(info.arrival.actualTime)
+      : info.arrival && typeof info.arrival.worstCase === "number"
+        ? copy.arrivalWorstCaseSubtitle(formatEstimatedTime(info.arrival.plannedTime, info.arrival.worstCase))
+        : null;
+
+    const headerText = document.createElement("div");
+    headerText.append(title);
+    if (subtitleText) {
       const subtitle = document.createElement("p");
       subtitle.className = "bahn-delay-overlay__modal-subtitle";
-      subtitle.textContent = copy.arrivalWorstCaseSubtitle(arrivalWorstTime);
-      elements.push(subtitle);
+      subtitle.textContent = subtitleText;
+      headerText.append(subtitle);
     }
 
-    elements.push(
-      ...renderTimeSection(info.departure, copy.possibleDelayAtDeparture, copy),
-      ...renderTimeSection(info.arrival, copy.possibleDelayAtArrival, copy)
-    );
+    // Gauge as a flex sibling of the title/subtitle (not absolutely positioned) so it can
+    // never overlap content below it, regardless of how long the subtitle text runs.
+    const header = document.createElement("div");
+    header.className = "bahn-delay-overlay__modal-header";
+    header.append(headerText);
+    if (gauge) {
+      header.append(gauge);
+    }
 
-    const summary = document.createElement("pre");
-    summary.className = "bahn-delay-overlay__modal-summary";
-    summary.textContent = info.hint;
-    elements.push(summary);
+    const elements = [closeButton, header];
+
+    // Average delay row - skipped once bahn.de has acknowledged a real delay (the subtitle
+    // already shows that as ground truth) and when there's no prediction at all. This is the
+    // one place delay/cancellation numbers are spelled out - no separate summary line repeating
+    // the same figures.
+    if (!hasOfficialArrival && info.arrival && typeof info.arrival.delayMinutes === "number") {
+      const averageLine = document.createElement("p");
+      averageLine.className = "bahn-delay-overlay__modal-times bahn-delay-overlay__modal-times--prediction";
+      averageLine.textContent = `${info.arrival.plannedTime} → ${formatEstimatedTime(info.arrival.plannedTime, info.arrival.delayMinutes)} (${copy.averageDelayCaption(info.arrival.delayMinutes)})`;
+      elements.push(averageLine);
+
+      const explainer = document.createElement("p");
+      explainer.className = "bahn-delay-overlay__modal-disclaimer";
+      explainer.textContent = copy.modalExplainer;
+      elements.push(explainer);
+    }
+
+    const disclaimer = document.createElement("p");
+    disclaimer.className = "bahn-delay-overlay__modal-disclaimer";
+    disclaimer.textContent = copy.disclaimer;
+    elements.push(disclaimer);
 
     const historySection = document.createElement("div");
     historySection.className = "bahn-delay-overlay__modal-history";
@@ -508,6 +670,10 @@
       return;
     }
 
+    const intro = document.createElement("p");
+    intro.className = "bahn-delay-overlay__modal-disclaimer";
+    intro.textContent = copy.recentExamplesIntro;
+
     const heading = document.createElement("h4");
     heading.className = "bahn-delay-overlay__modal-history-heading";
     heading.textContent = copy.worstDelaysHeading;
@@ -518,7 +684,7 @@
       item.textContent = historyEventLine(event, copy);
       list.append(item);
     }
-    container.append(heading, list);
+    container.append(intro, heading, list);
   }
 
   async function fetchHistory(trainNumber, station) {
@@ -555,19 +721,6 @@
     return result.estimate;
   }
 
-  function appendMarker(target, className, label, hint) {
-    if (!target || !hint) {
-      return;
-    }
-    target.dataset.delayOverlayAnnotated = "true";
-    const span = document.createElement("span");
-    span.className = `bahn-delay-overlay__time-hint ${className}`;
-    span.textContent = ` (${label})`;
-    span.dataset.delayHint = hint;
-    span.setAttribute("aria-label", hint);
-    target.append(span);
-  }
-
   function departureTimeFromMatch(hhmm) {
     const match = (hhmm || "").match(/^(\d{1,2}):(\d{2})$/);
     if (!match) {
@@ -578,15 +731,24 @@
     return now.toISOString();
   }
 
+  // Uses the SAME /api/v1/estimate-itinerary endpoint and single-leg-array shape the
+  // Reiseplan pipeline uses (a plain single-leg journey is just a one-leg itinerary) -
+  // two different endpoints for what's conceptually the same request used to let the
+  // collapsed summary row and the expanded Reiseplan panel show genuinely different
+  // numbers for the same train, not just differently-formatted ones.
   async function fetchEstimate(journey) {
-    // The backend's historical data keys trains by their bare number (e.g. "801"),
-    // separate from the type (e.g. "ICE") - sending the combined display string
-    // ("ICE 801") as trainNumber never matches, so every leg comes back as no-data.
     const { type, number } = splitTrainNumber(journey.trainNumber);
-    const result = await browser.runtime.sendMessage({
-      type: "estimate-delay",
-      journey: { ...journey, trainNumber: number, trainType: type }
-    });
+    const payload = {
+      legs: [{
+        trainNumber: number,
+        trainType: type,
+        from: journey.departure || "",
+        to: journey.destination || "",
+        departureTime: journey.departureTime,
+        transferMinutes: null
+      }]
+    };
+    const result = await browser.runtime.sendMessage({ type: "estimate-itinerary", itinerary: payload });
 
     if (!result || !result.ok) {
       throw new Error((result && result.error) || "Local backend request failed");
@@ -600,49 +762,26 @@
     return match ? { type: match[1], number: match[2] } : { type: "unknown", number: combined };
   }
 
+  // Built via the SAME legDisplayInfo function the Reiseplan pipeline uses (estimate is
+  // itinerary-shaped now, see fetchEstimate) - one code path computing the numbers and the
+  // hint text, so the summary row and a Reiseplan leg for the same train can't diverge.
   function renderEstimate(card, journey, estimate) {
-    const legsData = estimate.legs || [];
-    const hasTotal = typeof estimate.totalEstimatedDelayMinutes === "number";
-    const partial = hasTotal && legsData.some((leg) => typeof leg.estimatedDelayMinutes !== "number");
-    const total = hasTotal ? estimate.totalEstimatedDelayMinutes : null;
-    const cancellationProbability = typeof estimate.totalCancellationProbability === "number"
-      ? estimate.totalCancellationProbability
-      : null;
     const copy = getCopy();
-    const reimbursementEligible = typeof total === "number" && total >= 60;
-    const totalLine = hasTotal
-      ? `${journey.trainNumber}: +${total} ${copy.minute} ${copy.total}${partial ? ` (${copy.partial})` : ""}, ${
-          cancellationProbability === null ? "?" : Math.round(cancellationProbability * 100)
-        }% ${copy.cancellationRisk}`
-      : `${journey.trainNumber}: ${copy.noData}`;
-    // A single-leg journey's per-leg breakdown just repeats the total line above it, so
-    // only show the breakdown when there's more than one leg to actually break down.
-    const legs = legsData.length > 1
-      ? legsData
-          .map((leg) => {
-            if (typeof leg.estimatedDelayMinutes !== "number") {
-              return `${leg.from} → ${copy.noData}`;
-            }
-            return `${leg.from} → +${leg.estimatedDelayMinutes} ${copy.minute} (${Math.round((leg.cancellationProbability || 0) * 100)}% ${copy.cancellationRisk})`;
-          })
-          .join("\n")
-      : null;
-    const hint = [
-      copy.estimatedDelay,
-      totalLine,
-      legs,
-      reimbursementEligible ? copy.reimbursementHint : null,
-      copy.disclaimer
-    ].filter(Boolean).join("\n");
+    const leg = { trainNumber: journey.trainNumber, from: journey.departure, to: journey.destination };
+    const legResult = (estimate.legs || [])[0] || null;
+    const info = legDisplayInfo(leg, legResult, copy);
+    const hasInline = Boolean(info) && info.kind === "inline";
 
-    const legDelays = (estimate.legs || []).map((leg) =>
-      typeof leg.estimatedDelayMinutes === "number" ? leg.estimatedDelayMinutes : null
-    );
-    const legDelaysHigh = (estimate.legs || []).map((leg) =>
-      typeof leg.estimatedDelayMinutesHigh === "number" ? leg.estimatedDelayMinutesHigh : null
-    );
+    const total = hasInline ? info.delayMinutes : null;
+    const reimbursementEligible = typeof total === "number" && total >= 60;
+    const hint = [info ? info.hint : copy.noData, reimbursementEligible ? copy.reimbursementHint : null]
+      .filter(Boolean).join("\n");
+
+    const legDelays = [hasInline ? info.delayMinutes : null];
+    const legDelaysHigh = [hasInline ? info.worstCase : null];
+    const legCancellation = [hasInline ? info.cancellationProbability : null];
     const meta = { trainNumber: journey.trainNumber, from: journey.departure, to: journey.destination };
-    const renderedEstimate = { hint, legDelays, legDelaysHigh, copy, reimbursementEligible, meta };
+    const renderedEstimate = { hint, legDelays, legDelaysHigh, legCancellation, copy, reimbursementEligible, meta };
     estimatesByTrain.set(canonicalTrainNumber(journey.trainNumber), {
       trainNumber: journey.trainNumber,
       estimate: renderedEstimate
@@ -650,14 +789,8 @@
     applyEstimateToTrain(journey.trainNumber, renderedEstimate);
   }
 
-  function renderError(card, error, journey) {
-    const copy = getCopy();
-    const meta = { trainNumber: journey.trainNumber, from: journey.departure, to: journey.destination };
-    attachHints(card, `${copy.unavailable}\n${error.message}`, null, copy, false, false, meta);
-  }
-
   // Click (not hover) opens the same detail modal Reiseplan legs use - see applyTarget.
-  function attachHints(card, hint, legDelays, copy, reimbursementEligible, showOriginalTime = false, meta, legDelaysHigh) {
+  function attachHints(card, hint, legDelays, copy, reimbursementEligible, showOriginalTime = false, meta, legDelaysHigh, cachedModalInfo, legCancellation) {
     const timeTargets = findTimeTargets(card);
     if (timeTargets.length === 0) {
       return;
@@ -665,15 +798,18 @@
 
     // One shared modal for the whole journey (departure + arrival together) regardless of
     // which time was clicked - a rider deciding whether a connection is safe needs both.
+    // Prefer the Reiseplan-built modalInfo when the cache has one (it has bahn.de's own
+    // official times; this pipeline can't detect those from plain summary-row text at all) -
+    // only fall back to building a plain prediction-only version when nothing richer exists.
     const arrivalIndex = timeTargets.length - 1;
-    const modalInfo = {
+    const modalInfo = cachedModalInfo || {
       hint,
-      departure: { plannedTime: normalize(timeTargets[0].textContent), actualTime: null },
       arrival: {
         plannedTime: normalize(timeTargets[arrivalIndex].textContent),
         actualTime: null,
         delayMinutes: delayForTimeTarget(arrivalIndex, timeTargets.length, legDelays),
-        worstCase: delayForTimeTarget(arrivalIndex, timeTargets.length, legDelaysHigh)
+        worstCase: delayForTimeTarget(arrivalIndex, timeTargets.length, legDelaysHigh),
+        cancellationProbability: delayForTimeTarget(arrivalIndex, timeTargets.length, legCancellation)
       }
     };
 
@@ -710,14 +846,7 @@
         continue;
       }
 
-      timeTarget.dataset.delayOverlayAnnotated = "true";
-      const noDataHint = Array.isArray(legDelays) && legDelays.length > 0 ? copy.noData : hint;
-      const hintTarget = document.createElement("span");
-      hintTarget.className = "bahn-delay-overlay__time-hint bahn-delay-overlay__time-hint--delayed bahn-delay-overlay__time-hint--clickable";
-      hintTarget.textContent = ` (${copy.unavailableMarker})`;
-      hintTarget.setAttribute("aria-label", noDataHint);
-      hintTarget.addEventListener("click", () => openDetailModal(meta, { kind: "inline", hint: noDataHint }, copy));
-      timeTarget.append(hintTarget);
+      // No data for this time - just leave it as bahn.de rendered it, no "unavailable" marker.
     }
 
     if (reimbursementEligible && timeTargets.length > 0) {
@@ -770,7 +899,9 @@
         estimate.reimbursementEligible,
         isDetailScope(scope),
         estimate.meta,
-        estimate.legDelaysHigh
+        estimate.legDelaysHigh,
+        estimate.modalInfo,
+        estimate.legCancellation
       );
     }
   }
@@ -848,23 +979,18 @@
     const language = (navigator.language || document.documentElement.lang || "en").toLowerCase();
     if (language.startsWith("de")) {
       return {
-        estimatedDelay: "Geschätzte Verspätung",
         minute: "Min.",
         total: "insgesamt",
-        cancellationRisk: "Ausfallwahrscheinlichkeit",
+        cancellationRisk: "Ausfallrisiko",
+        averageDelayCaption: (avgDelay) => `Ø Verspätung: ${avgDelay} Min.`,
         // A p90 prediction IS the delay threshold for the worst 10% of cases, not a
         // per-trip "10% chance this one is worse" - phrase it as the statistical
         // definition it actually is, not a probability-of-this-trip framing.
-        worstCaseSentence: (worstTime, avgDelay) =>
-          `${worstTime} ist die Mindestverspätung der schlimmsten 10 % der Fälle; die durchschnittliche Verspätung auf dieser Strecke beträgt ${avgDelay} Min.`,
+        modalExplainer: "Die Verspätung im schlimmsten Fall basiert auf den 10 % der Fahrten mit der größten Verspätung. „Durchschnittliche Verspätung“ ist der typische Wert über alle Fahrten.",
         arrivalWorstCaseSubtitle: (worstTime) => `Ankunft im schlimmsten Fall: ${worstTime}`,
-        possibleDelayAtDeparture: "Mögliche Verspätung bei Abfahrt",
-        possibleDelayAtArrival: "Mögliche Verspätung bei Ankunft",
+        arrivalActualSubtitle: (actualTime) => `Ankunft: ${actualTime}`,
         disclaimer: "Schätzung auf Basis historischer Daten, kein offizielles DB-Angebot.",
-        unavailable: "Verspätungsschätzung nicht verfügbar",
-        unavailableMarker: "nicht verfügbar",
         noData: "Keine Daten für diesen Zug/diese Strecke",
-        partial: "Teilstrecke ohne Daten",
         reimbursementMarker: "25 % Erstattung",
         reimbursementHint: "Voraussichtlich mindestens 60 Min. Verspätung am Ziel. Bei Einzelfahrkarten können 25 % des Fahrpreises erstattet werden.",
         nonDbLeg: "Kein DB-Zug erkannt (z. B. Thalys/Eurostar/TGV) – keine Verspätungsprognose verfügbar.",
@@ -876,25 +1002,24 @@
         historyUnavailableNonDb: "Kein DB-Zug erkannt – keine Historie verfügbar.",
         historyUnavailable: "Verspätungshistorie nicht verfügbar",
         historyCancelled: "ausgefallen",
+        recentExamplesIntro: "Beispiele echter langer Verspätungen der letzten Zeit:",
         worstDelaysHeading: "Größte Verspätungen der letzten 30 Tage"
       };
     }
 
     return {
-      estimatedDelay: "Estimated delay",
       minute: "min",
       total: "total",
-      cancellationRisk: "cancellation chance",
-      worstCaseSentence: (worstTime, avgDelay) =>
-        `${worstTime} is the minimum delay in the worst 10% of cases; average delay on this route is ${avgDelay} min.`,
+      cancellationRisk: "cancellation risk",
+      averageDelayCaption: (avgDelay) => `Ø delay: ${avgDelay} min`,
+      // A p90 prediction IS the delay threshold for the worst 10% of cases, not a
+      // per-trip "10% chance this one is worse" - phrase it as the statistical
+      // definition it actually is, not a probability-of-this-trip framing.
+      modalExplainer: "The worst-case delay is based on the 10% of trips with the biggest delay. \"Average delay\" is the typical value across all trips.",
       arrivalWorstCaseSubtitle: (worstTime) => `Worst-case arrival: ${worstTime}`,
-      possibleDelayAtDeparture: "Possible delay at departure",
-      possibleDelayAtArrival: "Possible delay at arrival",
+      arrivalActualSubtitle: (actualTime) => `Arrival: ${actualTime}`,
       disclaimer: "Estimate based on historical data, not an official DB source.",
-      unavailable: "Estimated delay unavailable",
-      unavailableMarker: "unavailable",
       noData: "No data for this train/route",
-      partial: "partial, some legs missing data",
       reimbursementMarker: "25% refund",
       reimbursementHint: "Expected arrival delay of at least 60 minutes. Single tickets may qualify for a 25% fare refund.",
       nonDbLeg: "No DB train detected (e.g. Thalys/Eurostar/TGV) – no delay prediction available.",
@@ -906,6 +1031,7 @@
       historyUnavailableNonDb: "No DB train detected – no history available.",
       historyUnavailable: "Delay history unavailable",
       historyCancelled: "cancelled",
+      recentExamplesIntro: "Examples of real long delays from recent history:",
       worstDelaysHeading: "Worst delays over the last 30 days"
     };
   }

@@ -97,10 +97,6 @@ Useful commands:
   docker compose logs -f mongo
   docker compose down
 
-First run only, to preload the sample dataset into Mongo (skip this if you
-already fetched real data via the admin page - it would overwrite it):
-  docker compose run --rm mongo-seed
-
 To train the delay/cancellation models, run it on the host instead of
 in-container (avoids OOM-killing model-service on real-sized datasets):
   scripts/train_local.sh

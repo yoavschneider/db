@@ -16,7 +16,7 @@ import redis
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
-from pymongo import ASCENDING, MongoClient
+from pymongo import ASCENDING, MongoClient, ReplaceOne
 from pymongo.errors import BulkWriteError
 
 from model_service.features import (
@@ -327,7 +327,6 @@ def _run_fetch(since_days: int) -> None:
         client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
         client.admin.command("ping")
         collection = client[MONGO_DATABASE]["train_stop_events"]
-        collection.delete_many({})
 
         cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=since_days)
         total_steps = len(months) * 2
@@ -373,13 +372,27 @@ def _run_fetch(since_days: int) -> None:
                     docs = converted.astype(object).where(pd.notna(converted), None).to_dict("records")
                     del converted
                     if docs:
+                        # Upsert by the same key as the unique index (never delete_many
+                        # first) so a re-fetch replaces/refreshes existing rows in place
+                        # instead of leaving the collection briefly empty mid-fetch.
+                        operations = [
+                            ReplaceOne(
+                                {
+                                    "service_date": d["service_date"],
+                                    "train_id": d["train_id"],
+                                    "station_id": d["station_id"],
+                                    "stop_sequence": d["stop_sequence"],
+                                },
+                                d,
+                                upsert=True,
+                            )
+                            for d in docs
+                        ]
                         try:
-                            collection.insert_many(docs, ordered=False)
+                            collection.bulk_write(operations, ordered=False)
                         except BulkWriteError as error:
                             write_errors = error.details.get("writeErrors", [])
-                            if any(e["code"] != 11000 for e in write_errors):
-                                raise
-                            _log(fetch_status, round(step / total_steps * 95), f"{month}: skipped {len(write_errors)} duplicate rows")
+                            raise RuntimeError(f"{month}: bulk upsert failed: {write_errors[:3]}") from error
                     month_rows += len(docs)
                     rows_since_log += len(docs)
                     if rows_since_log >= _LOG_EVERY_ROWS:
@@ -491,6 +504,62 @@ def risk_lines(limit: int = 10, min_events: int = 5) -> dict:
         for row in rows
     ]
     return {"lines": lines}
+
+
+@app.get("/stats")
+def stats() -> dict:
+    """Lightweight totals for the landing page: how many trips are in the historical
+    dataset and their accumulated delay. Cached for a day via Redis - this is a
+    full-collection aggregation, and the underlying data only changes on a data fetch,
+    not on every page view."""
+    cache = cache_client()
+    cache_key = "stats:v1"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached:
+            return json.loads(cached)
+
+    try:
+        client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
+        pipeline = [
+            {
+                "$addFields": {
+                    "cancelled_num": {"$convert": {"input": "$cancelled", "to": "int", "onError": 0, "onNull": 0}},
+                    "delay_min": {
+                        "$divide": [
+                            {
+                                "$subtract": [
+                                    {"$convert": {"input": "$actual_arrival_time", "to": "date", "onError": None, "onNull": None}},
+                                    {"$convert": {"input": "$planned_arrival_time", "to": "date", "onError": None, "onNull": None}},
+                                ]
+                            },
+                            60000,
+                        ]
+                    },
+                }
+            },
+            {
+                "$group": {
+                    "_id": None,
+                    "trips": {"$sum": 1},
+                    "totalDelayMin": {
+                        "$sum": {"$cond": [{"$eq": ["$cancelled_num", 1]}, 0, {"$ifNull": ["$delay_min", 0]}]}
+                    },
+                }
+            },
+        ]
+        rows = list(client[MONGO_DATABASE]["train_stop_events"].aggregate(pipeline))
+    except Exception as error:  # noqa: BLE001 - no real data fetched yet is a normal cold-start state
+        logger.warning("stats aggregation failed: %s", error)
+        return {"trips": 0, "totalDelayMinutes": 0}
+
+    row = rows[0] if rows else {}
+    result = {"trips": row.get("trips", 0), "totalDelayMinutes": round(row.get("totalDelayMin") or 0)}
+
+    if cache is not None:
+        cache.setex(cache_key, 86400, json.dumps(result))
+
+    return result
 
 
 @app.get("/history")

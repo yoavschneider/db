@@ -1,0 +1,192 @@
+:root {
+  --db-red: #ec0016;
+  --db-red-dark: #b00012;
+  --ink: #0a0a0a;
+  --muted: #58606b;
+  --line: #e2e2e2;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: var(--ink);
+  font-family: "DB Sans", "Segoe UI", Helvetica, Arial, sans-serif;
+  background: #fff;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+.hero {
+  background: #fff;
+  color: var(--ink);
+  padding: 72px 20px 88px;
+  border-bottom: 1px solid var(--line);
+}
+
+.hero-inner {
+  max-width: 720px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.hero-mark {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 36px;
+}
+
+.hero-mark__db {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 108px;
+  height: 76px;
+  background: var(--db-red);
+  color: #fff;
+  font-size: 2.6rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.hero-mark__db::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 50%;
+  border-top: 4px solid #fff;
+  transform: rotate(-8deg);
+}
+
+.hero-mark__plus {
+  font-size: 2.8rem;
+  font-weight: 800;
+  color: var(--db-red);
+}
+
+h1 {
+  font-size: clamp(2rem, 5vw, 3.1rem);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+}
+
+.hero-sub {
+  max-width: 46ch;
+  margin: 22px auto 0;
+  font-size: 1.05rem;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.install-row {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 36px;
+  flex-wrap: wrap;
+}
+
+.install-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 21px;
+  background: #fff;
+  border: 1px solid var(--db-red);
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 0.95rem;
+  text-decoration: none;
+}
+
+.install-link:hover {
+  background: #fff5f5;
+}
+
+.section-inner {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.gallery {
+  padding: 56px 20px;
+}
+
+.gallery h2 {
+  font-size: 1.4rem;
+  font-weight: 800;
+  text-align: center;
+}
+
+.gallery-placeholder {
+  margin-top: 24px;
+  padding: 64px 20px;
+  border: 1px dashed var(--line);
+  color: var(--muted);
+  text-align: center;
+  font-size: 0.95rem;
+}
+
+.landing-footer {
+  border-top: 1px solid var(--line);
+  padding: 24px 20px;
+}
+
+.landing-footer__inner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.legal-links {
+  display: flex;
+  gap: 18px;
+}
+
+.legal-links a {
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-decoration: none;
+}
+
+.legal-links a:hover {
+  color: var(--ink);
+}
+
+.donate-button {
+  padding: 9px 18px;
+  background: var(--db-red);
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.85rem;
+  text-decoration: none;
+}
+
+.donate-button:hover {
+  background: var(--db-red-dark);
+}
+
+.legal-page {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 40px 20px 60px;
+  line-height: 1.6;
+}
+
+.back-link {
+  display: inline-block;
+  margin-bottom: 24px;
+  color: var(--muted);
+  text-decoration: none;
+}

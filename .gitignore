@@ -1,7 +1,11 @@
+node_modules/
 __pycache__/
 *.py[cod]
 .venv/
 .env
+.env.prod
+k8s/secrets.yaml
+landing-page/.htpasswd
 .DS_Store
 dist/
 tmp/

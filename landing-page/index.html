@@ -1,134 +1,63 @@
-
-
 <!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DB Risk Factor</title>
-    <link rel="stylesheet" href="/landing-page/styles.css" />
+    <title>DB Risk Factor — how late will your train really be?</title>
+    <link rel="stylesheet" href="/landing.css" />
   </head>
   <body>
-    <main class="app-shell">
-      <header class="topbar" aria-label="Application header">
-        <div class="brand-mark">DB</div>
-        <div>
-          <p class="eyebrow">Delay and cancellation forecast</p>
-          <h1>DB Risk Factor</h1>
+    <section class="hero">
+      <div class="hero-inner">
+        <div class="hero-mark" aria-hidden="true">
+          <span class="hero-mark__db">DB</span>
+          <span class="hero-mark__plus">+6</span>
         </div>
-      </header>
+        <h1>Deutsche Bahn is late.<br />By 6 minutes, on average.</h1>
+        <p class="hero-sub">
+          This plugin adds real delay and cancellation risk straight onto bahn.de search results, so you see the
+          honest picture before you book.
+        </p>
 
-      <section class="search-board" aria-label="Route search">
-        <form class="route-form" id="route-form">
-          <div class="field">
-            <label for="origin-input">From</label>
-            <input id="origin-input" name="origin" list="station-options" autocomplete="off" value="Berlin Hbf" />
-          </div>
-          <button class="swap-button" id="swap-button" type="button" aria-label="Swap origin and destination">⇄</button>
-          <div class="field">
-            <label for="destination-input">To</label>
-            <input
-              id="destination-input"
-              name="destination"
-              list="station-options"
-              autocomplete="off"
-              value="Muenchen Hbf"
-            />
-          </div>
-          <div class="field field-small">
-            <label for="departure-input">Travel time</label>
-            <input id="departure-input" name="departure" type="datetime-local" />
-          </div>
-          <button class="search-button" type="submit">Check risk</button>
-        </form>
-        <datalist id="station-options"></datalist>
-      </section>
+        <div class="install-row">
+          <a class="install-link" href="#" aria-label="Install for Chrome">
+            <img src="/browser-chrome.svg" alt="" width="22" height="22" />
+            <span>Add to Chrome</span>
+          </a>
+          <a class="install-link" href="#" aria-label="Install for Firefox">
+            <img src="/browser-firefox.svg" alt="" width="22" height="22" />
+            <span>Add to Firefox</span>
+          </a>
+          <a class="install-link" href="#" aria-label="Install for Safari">
+            <img src="/browser-safari.svg" alt="" width="22" height="22" />
+            <span>Add to Safari</span>
+          </a>
+        </div>
+      </div>
+    </section>
 
-      <section class="dashboard">
-        <article class="risk-card" aria-label="Risk summary">
-          <div class="risk-card__head">
-            <span id="selected-route">Berlin Hbf -> Muenchen Hbf</span>
-            <strong id="data-badge">Local historical file + live weather</strong>
-          </div>
-          <div class="risk-gauge" id="risk-gauge">
-            <span class="risk-gauge__value" id="delay-risk">--%</span>
-            <span class="risk-gauge__label">15+ min delay risk</span>
-          </div>
-          <div class="risk-metrics">
-            <div>
-              <span>Expected delay</span>
-              <strong id="expected-delay">-- min</strong>
-            </div>
-            <div>
-              <span>Cancel risk</span>
-              <strong id="cancel-risk">--%</strong>
-            </div>
-            <div>
-              <span>Weather risk</span>
-              <strong id="weather-risk">--%</strong>
-            </div>
-          </div>
-        </article>
+    <section class="gallery" aria-label="Screenshots">
+      <div class="section-inner">
+        <h2>See it in action</h2>
+        <div class="gallery-placeholder">Screenshots coming soon</div>
+      </div>
+    </section>
 
-        <article class="weather-card" aria-label="Weather forecast">
-          <div class="module-head">
-            <h2>Live weather signal</h2>
-            <span id="weather-source">Open-Meteo</span>
-          </div>
-          <div class="weather-grid">
-            <div>
-              <span>Origin</span>
-              <strong id="origin-weather">Loading</strong>
-            </div>
-            <div>
-              <span>Destination</span>
-              <strong id="destination-weather">Loading</strong>
-            </div>
-          </div>
-          <div class="driver-list" id="weather-drivers"></div>
-        </article>
-      </section>
-
-      <section class="content-grid">
-        <article class="module">
-          <div class="module-head">
-            <h2>Historical DB data in this folder</h2>
-            <span id="history-count">Loading</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Train</th>
-                  <th>Route</th>
-                  <th>Stops</th>
-                  <th>Avg delay</th>
-                  <th>15+ risk</th>
-                </tr>
-              </thead>
-              <tbody id="route-table"></tbody>
-            </table>
-          </div>
-        </article>
-
-        <article class="module">
-          <div class="module-head">
-            <h2>Risk drivers</h2>
-            <span>Explainable baseline</span>
-          </div>
-          <ul class="explain-list" id="risk-drivers"></ul>
-        </article>
-      </section>
-
-      <section class="footnote">
-        <strong>Data pipeline:</strong>
-        <span>
-          local train stop events from <code>data/sample/train_stop_events_sample.csv</code>, station coordinates from
-          <code>data/app/stations.json</code>, and live forecast data from Open-Meteo.
-        </span>
-      </section>
-    </main>
-
-    <script src="/landing-page/app.js"></script>
+    <footer class="landing-footer">
+      <div class="section-inner landing-footer__inner">
+        <nav class="legal-links">
+          <a href="/impressum.html">Impressum</a>
+          <a href="/datenschutz.html">Datenschutz</a>
+        </nav>
+        <a
+          class="donate-button"
+          href="https://www.paypal.com/donate?hosted_button_id=REPLACE_ME"
+          target="_blank"
+          rel="noopener"
+        >
+          Support this project
+        </a>
+      </div>
+    </footer>
   </body>
 </html>

@@ -15,18 +15,6 @@ services:
       timeout: 5s
       retries: 20
 
-  mongo-seed:
-    build:
-      context: .
-      dockerfile: docker/mongo-seed/Dockerfile
-    environment:
-      MONGO_URI: mongodb://mongo:27017
-      MONGO_DATABASE: db_risk_factor
-    depends_on:
-      mongo:
-        condition: service_healthy
-    restart: "no"
-
   redis:
     image: redis:7-alpine
     container_name: db-risk-factor-redis
@@ -92,6 +80,8 @@ services:
       dockerfile: landing-page/Dockerfile
     ports:
       - "${LANDING_PORT:-3000}:80"
+    volumes:
+      - ./landing-page/.htpasswd:/etc/nginx/.htpasswd:ro
 
 volumes:
   mongo_data:
