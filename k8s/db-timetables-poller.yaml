@@ -13,7 +13,7 @@ spec:
     spec:
       containers:
         - name: db-timetables-poller
-          image: ghcr.io/yoavschneider/db-db-timetables-poller:sha-000ec9f
+          image: ghcr.io/yoavschneider/db-db-timetables-poller:sha-11e82b3
           env:
             - name: MONGO_URI
               valueFrom: { secretKeyRef: { name: mongo-credentials, key: uri } }
