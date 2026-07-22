@@ -12,7 +12,7 @@ spec:
     spec:
       containers:
         - name: model-service
-          image: ghcr.io/yoavschneider/db-model-service:latest
+          image: ghcr.io/yoavschneider/db-model-service:sha-1e90a3a
           env:
             - { name: MONGO_URI, value: "mongodb://mongo:27017" }
             - { name: MONGO_DATABASE, value: db_risk_factor }
