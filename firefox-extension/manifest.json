@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "Bahn Delay Overlay",
   "version": "0.1.4",
-  "description": "Annotates bahn.de train search results with estimated delays. Delay data source: Deutsche Bahn AG, licensed under CC BY 4.0.",
+  "description": "Annotates bahn.de train search results with estimated delays. See https://yoavschneider.dev/projects/db for details. Delay data source: Deutsche Bahn AG, licensed under CC BY 4.0.",
   "permissions": [
     "*://*.bahn.de/*",
     "https://yoavschneider.dev/db/api/*"
