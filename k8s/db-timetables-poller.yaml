@@ -22,4 +22,3 @@ spec:
               valueFrom: { secretKeyRef: { name: db-api-credentials, key: client-id } }
             - name: DB_API_KEY
               valueFrom: { secretKeyRef: { name: db-api-credentials, key: api-key } }
-            - { name: DB_TIMETABLES_STATIONS, valueFrom: { configMapKeyRef: { name: db-timetables-poller, key: stations } } }

@@ -1,11 +1,15 @@
-// Polls the DB API Marketplace Timetables API every 10 minutes and upserts
-// stop events into the same `train_stop_events` collection the Python
-// pipeline (scripts/fetch_deutsche_bahn_data.py) writes to, so features.py
-// can read today's live delays alongside the HuggingFace history.
+// Polls the DB API Marketplace Timetables API for every DB station and
+// upserts stop events into the same `train_stop_events` collection the
+// Python pipeline (scripts/fetch_deutsche_bahn_data.py) writes to, so
+// features.py can read today's live delays alongside the HuggingFace
+// history. A `poller_stations` collection tracks last_polled_at per
+// station; a small worker pool continuously reclaims whichever station
+// was polled longest ago, sharing the API's rate limit.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"io"
 	"log"
@@ -45,67 +49,160 @@ type event struct {
 	Cancelled   string `xml:"cs,attr"` // "c" == cancelled
 }
 
+// numWorkers stations get polled concurrently, sharing pollStation's rate
+// limiter ticker across goroutines.
+const numWorkers = 3
+
+// stationRefreshInterval controls how often the full station list is
+// re-fetched from StaDa to pick up newly opened stations.
+const stationRefreshInterval = 24 * time.Hour
+
+// staleClaimAfter: a station claimed longer ago than this is assumed to
+// belong to a crashed worker and can be reclaimed. In practice a station
+// isn't reconsidered until every other station has been polled first (see
+// claimNextStation), which easily exceeds this, so it only matters for
+// actual crash recovery, not normal rotation.
+const staleClaimAfter = 30 * time.Minute
+
 func main() {
 	clientID := os.Getenv("DB_CLIENT_ID")
 	apiKey := os.Getenv("DB_API_KEY")
-	stationsEnv := os.Getenv("DB_TIMETABLES_STATIONS") // comma-separated EVA numbers
-	if clientID == "" || apiKey == "" || stationsEnv == "" {
-		log.Println("DB_CLIENT_ID / DB_API_KEY / DB_TIMETABLES_STATIONS not set, skipping poller")
+	if clientID == "" || apiKey == "" {
+		log.Println("DB_CLIENT_ID / DB_API_KEY not set, skipping poller")
 		return
 	}
-	stations := strings.Split(stationsEnv, ",")
 
 	mongoURI := envOrDefault("MONGO_URI", "mongodb://localhost:27017")
 	mongoDB := envOrDefault("MONGO_DATABASE", "db_risk_factor")
 
-	client, err := mongo.Connect(context.Background(), options.Client().ApplyURI(mongoURI))
+	ctx := context.Background()
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(mongoURI))
 	if err != nil {
 		log.Fatalf("mongo connect: %v", err)
 	}
-	defer client.Disconnect(context.Background())
-	collection := client.Database(mongoDB).Collection("train_stop_events")
+	defer client.Disconnect(ctx)
+	eventsCollection := client.Database(mongoDB).Collection("train_stop_events")
 	statusCollection := client.Database(mongoDB).Collection("poller_status")
+	stationsCollection := client.Database(mongoDB).Collection("poller_stations")
 
 	// ponytail: DB API Marketplace caps us at 60 req/min; pace every call
-	// through a ticker at 59/min instead of tracking a rolling window.
+	// through a ticker at 59/min instead of tracking a rolling window. All
+	// workers read from the same ticker channel, so the limit is shared.
 	poller := &poller{clientID: clientID, apiKey: apiKey, http: &http.Client{Timeout: 15 * time.Second}, limiter: time.NewTicker(time.Minute / 59)}
 
-	pollOnce(poller, collection, statusCollection, stations)
-	ticker := time.NewTicker(10 * time.Minute)
-	defer ticker.Stop()
-	for range ticker.C {
-		pollOnce(poller, collection, statusCollection, stations)
+	// Station list comes from StaDa itself rather than a hand-maintained env
+	// var, so we cover every DB station, matching piebro/deutsche-bahn-data's
+	// approach of calling the Station Data API for the full list. Run once
+	// synchronously so workers have stations to claim before we start them,
+	// then refresh in the background daily.
+	if err := refreshStations(ctx, poller, stationsCollection); err != nil {
+		log.Fatalf("initial station list fetch: %v", err)
 	}
+	go func() {
+		ticker := time.NewTicker(stationRefreshInterval)
+		defer ticker.Stop()
+		for range ticker.C {
+			if err := refreshStations(ctx, poller, stationsCollection); err != nil {
+				log.Printf("refresh station list: %v", err)
+			}
+		}
+	}()
+
+	for i := 0; i < numWorkers; i++ {
+		go pollWorker(ctx, poller, stationsCollection, eventsCollection, statusCollection)
+	}
+	select {} // workers run forever
 }
 
-func pollOnce(p *poller, collection, statusCollection *mongo.Collection, stations []string) {
-	var errs []string
+// refreshStations upserts every EVA number known to StaDa into
+// poller_stations, without touching last_polled_at/claimed_at on stations
+// already tracked, so newly opened stations join the rotation without
+// resetting everyone else's polling history.
+func refreshStations(ctx context.Context, p *poller, stationsCollection *mongo.Collection) error {
+	stations, err := p.fetchAllStations(ctx)
+	if err != nil {
+		return err
+	}
 	for _, eva := range stations {
-		eva = strings.TrimSpace(eva)
-		if eva == "" {
+		_, err := stationsCollection.UpdateOne(
+			ctx,
+			bson.M{"_id": eva},
+			bson.M{"$setOnInsert": bson.M{"last_polled_at": time.Time{}, "claimed_at": time.Time{}}},
+			options.Update().SetUpsert(true),
+		)
+		if err != nil {
+			return err
+		}
+	}
+	log.Printf("station list refreshed: %d stations known", len(stations))
+	return nil
+}
+
+// claimNextStation atomically claims whichever untaken station was polled
+// longest ago (or never), so concurrent workers never pick the same one.
+func claimNextStation(ctx context.Context, stationsCollection *mongo.Collection) (string, bool) {
+	filter := bson.M{"claimed_at": bson.M{"$lt": time.Now().UTC().Add(-staleClaimAfter)}}
+	update := bson.M{"$set": bson.M{"claimed_at": time.Now().UTC()}}
+	opts := options.FindOneAndUpdate().SetSort(bson.D{{Key: "last_polled_at", Value: 1}})
+
+	var doc struct {
+		ID string `bson:"_id"`
+	}
+	err := stationsCollection.FindOneAndUpdate(ctx, filter, update, opts).Decode(&doc)
+	if err == mongo.ErrNoDocuments {
+		return "", false
+	}
+	if err != nil {
+		log.Printf("claim station: %v", err)
+		return "", false
+	}
+	return doc.ID, true
+}
+
+// pollWorker repeatedly claims and polls the next-oldest station. When
+// everything is currently claimed (or the list hasn't been fetched yet), it
+// backs off for 10 minutes rather than busy-looping.
+func pollWorker(ctx context.Context, p *poller, stationsCollection, eventsCollection, statusCollection *mongo.Collection) {
+	for {
+		eva, ok := claimNextStation(ctx, stationsCollection)
+		if !ok {
+			time.Sleep(10 * time.Minute)
 			continue
 		}
-		if err := p.pollStation(context.Background(), collection, eva); err != nil {
+		err := p.pollStation(ctx, eventsCollection, eva)
+		if err != nil {
 			log.Printf("poll station %s: %v", eva, err)
-			errs = append(errs, eva+": "+err.Error())
 		}
+		_, updateErr := stationsCollection.UpdateOne(ctx, bson.M{"_id": eva}, bson.M{"$set": bson.M{"last_polled_at": time.Now().UTC()}})
+		if updateErr != nil {
+			log.Printf("mark station %s polled: %v", eva, updateErr)
+		}
+		reportStatus(ctx, stationsCollection, statusCollection, eva, err)
 	}
-	reportStatus(statusCollection, len(stations), errs)
 }
 
-// reportStatus writes a single heartbeat doc the admin UI reads to show
-// whether the poller is actually running (model_service GET /poller/status).
-func reportStatus(statusCollection *mongo.Collection, stationCount int, errs []string) {
-	doc := bson.M{
+// reportStatus writes a heartbeat doc the admin UI reads to show whether the
+// poller is actually running (model_service GET /poller/status). Updated
+// after every single station poll rather than a full rotation, since one
+// rotation across every DB station now takes hours.
+func reportStatus(ctx context.Context, stationsCollection, statusCollection *mongo.Collection, eva string, pollErr error) {
+	stationCount, err := stationsCollection.CountDocuments(ctx, bson.M{})
+	if err != nil {
+		log.Printf("count stations: %v", err)
+	}
+	set := bson.M{
 		"last_run_at":   time.Now().UTC(),
 		"station_count": stationCount,
-		"errors":        errs,
-		"ok":            len(errs) < stationCount, // at least one station succeeded
+		"ok":            pollErr == nil,
 	}
-	_, err := statusCollection.UpdateOne(
-		context.Background(),
+	update := bson.M{"$set": set}
+	if pollErr != nil {
+		update["$push"] = bson.M{"errors": bson.M{"$each": []string{eva + ": " + pollErr.Error()}, "$slice": -20}}
+	}
+	_, err = statusCollection.UpdateOne(
+		ctx,
 		bson.M{"_id": "db_timetables_poller"},
-		bson.M{"$set": doc},
+		update,
 		options.Update().SetUpsert(true),
 	)
 	if err != nil {
@@ -327,6 +424,75 @@ func (p *poller) fetchTimetable(ctx context.Context, path string) (*timetable, e
 		return nil, err
 	}
 	return &tt, nil
+}
+
+// stadaStation mirrors the fields we need from the StaDa (Station Data) API's
+// Station schema: https://developers.deutschebahn.com/db-api-marketplace/apis/product/stada
+type stadaQuery struct {
+	Total  int            `json:"total"`
+	Result []stadaStation `json:"result"`
+}
+
+type stadaStation struct {
+	EVANumbers []struct {
+		Number int `json:"number"`
+	} `json:"evaNumbers"`
+}
+
+const stadaStationsURL = "https://apis.deutschebahn.com/db-api-marketplace/apis/station-data/v2/stations"
+
+// fetchAllStations pages through StaDa's /stations endpoint (max 10000 hits
+// per page) and returns every EVA number found, deduped. Each full page is a
+// multi-MB JSON response, well past the 15s timeout used for the small
+// per-station timetable calls, so this uses its own longer-timeout client.
+func (p *poller) fetchAllStations(ctx context.Context) ([]string, error) {
+	client := &http.Client{Timeout: 60 * time.Second}
+	return p.fetchAllStationsFrom(ctx, client, stadaStationsURL, 2000)
+}
+
+func (p *poller) fetchAllStationsFrom(ctx context.Context, client *http.Client, baseURL string, pageSize int) ([]string, error) {
+	seen := map[string]bool{}
+	var stations []string
+	for offset := 0; ; offset += pageSize {
+		url := baseURL + "?limit=" + strconv.Itoa(pageSize) + "&offset=" + strconv.Itoa(offset)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("DB-Client-Id", p.clientID)
+		req.Header.Set("DB-Api-Key", p.apiKey)
+		req.Header.Set("Accept", "application/json")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, &httpStatusError{status: resp.StatusCode, body: string(body)}
+		}
+		var page stadaQuery
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, err
+		}
+		for _, s := range page.Result {
+			for _, eva := range s.EVANumbers {
+				id := strconv.Itoa(eva.Number)
+				if !seen[id] {
+					seen[id] = true
+					stations = append(stations, id)
+				}
+			}
+		}
+		if offset+pageSize >= page.Total {
+			break
+		}
+	}
+	return stations, nil
 }
 
 type httpStatusError struct {

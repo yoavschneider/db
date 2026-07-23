@@ -220,7 +220,7 @@ async function refreshPollerStatus() {
     const dotClass = status.state === "ok" ? "ok" : status.state === "never_run" ? "" : "warn";
     elements.pollerDot.className = `status-dot ${dotClass}`;
     if (status.state === "never_run") {
-      elements.pollerStatus.innerHTML = `<span>Never run yet (check DB_CLIENT_ID / DB_API_KEY / DB_TIMETABLES_STATIONS are set).</span>`;
+      elements.pollerStatus.innerHTML = `<span>Never run yet (check DB_CLIENT_ID / DB_API_KEY are set).</span>`;
     } else if (status.state === "unknown") {
       elements.pollerStatus.innerHTML = `<span class="error">${escapeHTML(status.error)}</span>`;
     } else {
