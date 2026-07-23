@@ -798,8 +798,8 @@
   // nothing at all to say about that point (e.g. departure hasn't happened yet and we don't
   // predict departure delay ourselves).
   // Circular progress-ring gauge for the arrival cancellation chance, positioned top-right
-  // of the modal - all interpolated values here are numbers we computed ourselves (never
-  // user/page-controlled text), so building it via innerHTML is safe.
+  // of the modal, built with createElement/createElementNS rather than innerHTML so no
+  // dynamic markup parsing is involved (also keeps AMO's linter happy).
   // pct is the raw (unrounded) percentage - below 1% we show "low" rather than a
   // misleadingly precise "0%", since it's rounding noise, not an actual zero risk.
   function renderRiskGauge(pct, caption, color, lowLabel) {
@@ -809,23 +809,54 @@
     const circumference = 2 * Math.PI * radius;
     const offset = circumference * (1 - Math.min(Math.max(pct, 0), 100) / 100);
     const label = pct > 0 && pct < 1 ? lowLabel : `${Math.round(pct)}%`;
+    const svgNs = "http://www.w3.org/2000/svg";
 
     const wrapper = document.createElement("div");
     wrapper.className = "bahn-delay-overlay__modal-gauge";
     wrapper.setAttribute("role", "img");
     wrapper.setAttribute("aria-label", `${label} ${caption}`);
-    wrapper.innerHTML = `
-      <div class="bahn-delay-overlay__modal-gauge-ring">
-        <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-          <circle cx="${size / 2}" cy="${size / 2}" r="${radius}" fill="none" stroke="#e5e7eb" stroke-width="${stroke}" />
-          <circle cx="${size / 2}" cy="${size / 2}" r="${radius}" fill="none" stroke="${color}" stroke-width="${stroke}"
-            stroke-dasharray="${circumference}" stroke-dashoffset="${offset}" stroke-linecap="round"
-            transform="rotate(-90 ${size / 2} ${size / 2})" />
-        </svg>
-        <span class="bahn-delay-overlay__modal-gauge-label">${label}</span>
-      </div>
-      <span class="bahn-delay-overlay__modal-gauge-caption">${caption}</span>
-    `;
+
+    const ring = document.createElement("div");
+    ring.className = "bahn-delay-overlay__modal-gauge-ring";
+
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("width", size);
+    svg.setAttribute("height", size);
+    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+
+    const track = document.createElementNS(svgNs, "circle");
+    track.setAttribute("cx", size / 2);
+    track.setAttribute("cy", size / 2);
+    track.setAttribute("r", radius);
+    track.setAttribute("fill", "none");
+    track.setAttribute("stroke", "#e5e7eb");
+    track.setAttribute("stroke-width", stroke);
+
+    const arc = document.createElementNS(svgNs, "circle");
+    arc.setAttribute("cx", size / 2);
+    arc.setAttribute("cy", size / 2);
+    arc.setAttribute("r", radius);
+    arc.setAttribute("fill", "none");
+    arc.setAttribute("stroke", color);
+    arc.setAttribute("stroke-width", stroke);
+    arc.setAttribute("stroke-dasharray", circumference);
+    arc.setAttribute("stroke-dashoffset", offset);
+    arc.setAttribute("stroke-linecap", "round");
+    arc.setAttribute("transform", `rotate(-90 ${size / 2} ${size / 2})`);
+
+    svg.append(track, arc);
+
+    const labelEl = document.createElement("span");
+    labelEl.className = "bahn-delay-overlay__modal-gauge-label";
+    labelEl.textContent = label;
+
+    ring.append(svg, labelEl);
+
+    const captionEl = document.createElement("span");
+    captionEl.className = "bahn-delay-overlay__modal-gauge-caption";
+    captionEl.textContent = caption;
+
+    wrapper.append(ring, captionEl);
     return wrapper;
   }
 
