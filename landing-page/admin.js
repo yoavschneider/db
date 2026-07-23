@@ -10,7 +10,8 @@ const elements = {
   fetchLog: document.querySelector("#fetch-log"),
   fetchButton: document.querySelector("#fetch-button"),
   callsTable: document.querySelector("#calls-table"),
-  riskLinesTable: document.querySelector("#risk-lines-table"),
+  riskLinesDelayTable: document.querySelector("#risk-lines-delay-table"),
+  riskLinesCancelTable: document.querySelector("#risk-lines-cancel-table"),
   pollerStatus: document.querySelector("#poller-status"),
   pollerDot: document.querySelector("#poller-dot"),
   eventsStatus: document.querySelector("#events-status"),
@@ -87,23 +88,33 @@ async function refreshCalls() {
   }
 }
 
+function renderRiskLinesTable(tableEl, lines) {
+  tableEl.innerHTML = lines.length
+    ? lines
+        .map(
+          (line) => `<tr>
+            <td>${escapeHTML(line.route)}</td>
+            <td>${line.events}</td>
+            <td>${line.avgDelayMin ?? "--"}</td>
+            <td>${line.cancelRate != null ? Math.round(line.cancelRate * 100) : "--"}%</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="4">No historical data yet.</td></tr>`;
+}
+
 async function refreshRiskLines() {
   try {
-    const { lines } = await fetchJSON("/risk/lines?limit=10");
-    elements.riskLinesTable.innerHTML = lines.length
-      ? lines
-          .map(
-            (line) => `<tr>
-              <td>${escapeHTML(line.route)}</td>
-              <td>${line.events}</td>
-              <td>${line.avgDelayMin ?? "--"}</td>
-              <td>${line.cancelRate != null ? Math.round(line.cancelRate * 100) : "--"}%</td>
-            </tr>`
-          )
-          .join("")
-      : `<tr><td colspan="4">No historical data yet.</td></tr>`;
+    const { lines } = await fetchJSON("/risk/lines?limit=10&sort_by=delay");
+    renderRiskLinesTable(elements.riskLinesDelayTable, lines);
   } catch (error) {
-    elements.riskLinesTable.innerHTML = `<tr><td colspan="4" class="error">${escapeHTML(error.message)}</td></tr>`;
+    elements.riskLinesDelayTable.innerHTML = `<tr><td colspan="4" class="error">${escapeHTML(error.message)}</td></tr>`;
+  }
+  try {
+    const { lines } = await fetchJSON("/risk/lines?limit=10&sort_by=cancel");
+    renderRiskLinesTable(elements.riskLinesCancelTable, lines);
+  } catch (error) {
+    elements.riskLinesCancelTable.innerHTML = `<tr><td colspan="4" class="error">${escapeHTML(error.message)}</td></tr>`;
   }
 }
 
@@ -249,7 +260,7 @@ async function refreshEventsStatus() {
     }
     elements.eventsStatus.innerHTML = `
       <div><span>Count</span><strong>${status.count ?? "--"}</strong></div>
-      <div><span>Last update</span><strong>${formatDate(status.lastUpdatedAt)}</strong></div>
+      <div><span>Data range</span><strong>${formatDate(status.firstUpdatedAt)} &ndash; ${formatDate(status.lastUpdatedAt)}</strong></div>
     `;
     elements.eventsTable.innerHTML = status.latest?.length
       ? status.latest

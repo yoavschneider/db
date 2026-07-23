@@ -85,6 +85,16 @@ func main() {
 	statusCollection := client.Database(mongoDB).Collection("poller_status")
 	stationsCollection := client.Database(mongoDB).Collection("poller_stations")
 
+	// TTL index: Mongo's background reaper drops stop events itself ~6 months after
+	// service_date, so there's no separate cleanup job to run or schedule. create_index
+	// is idempotent, cheap to call on every startup.
+	if _, err := eventsCollection.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "service_date", Value: 1}},
+		Options: options.Index().SetName("service_date_ttl").SetExpireAfterSeconds(180 * 24 * 60 * 60),
+	}); err != nil {
+		log.Fatalf("create service_date TTL index: %v", err)
+	}
+
 	// ponytail: DB API Marketplace caps us at 60 req/min; pace every call
 	// through a ticker at 59/min instead of tracking a rolling window. All
 	// workers read from the same ticker channel, so the limit is shared.

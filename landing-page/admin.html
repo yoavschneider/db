@@ -90,7 +90,7 @@
       </section>
 
       <section class="admin-card">
-        <h2>Highest-risk lines</h2>
+        <h2>Highest average delay</h2>
         <p>Routes with the highest average arrival delay, from real historical <code>train_stop_events</code> data.</p>
         <div class="table-wrap">
           <table>
@@ -102,7 +102,25 @@
                 <th>Cancel %</th>
               </tr>
             </thead>
-            <tbody id="risk-lines-table"></tbody>
+            <tbody id="risk-lines-delay-table"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="admin-card">
+        <h2>Highest cancellation rate</h2>
+        <p>Routes with the highest cancellation rate, from real historical <code>train_stop_events</code> data.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Route</th>
+                <th>Events</th>
+                <th>Avg delay (min)</th>
+                <th>Cancel %</th>
+              </tr>
+            </thead>
+            <tbody id="risk-lines-cancel-table"></tbody>
           </table>
         </div>
       </section>

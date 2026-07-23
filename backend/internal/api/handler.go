@@ -25,6 +25,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/estimate-itinerary", h.handleEstimateItinerary)
 	mux.HandleFunc("/api/v1/history", h.handleHistory)
 	mux.HandleFunc("/api/v1/stats", h.handleStats)
+	mux.HandleFunc("/api/v1/stats/notable", h.handleNotableEvents)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -143,6 +144,30 @@ func (h *Handler) handleStats(w http.ResponseWriter, r *http.Request) {
 	body, status, err := h.delayService.Stats()
 	if err != nil {
 		log.Printf("stats failed: %v", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func (h *Handler) handleNotableEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		writeNoContent(w)
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+
+	skip := parseIntOrDefault(r.URL.Query().Get("skip"), 0)
+	limit := parseIntOrDefault(r.URL.Query().Get("limit"), 5)
+	body, status, err := h.delayService.NotableEvents(skip, limit)
+	if err != nil {
+		log.Printf("notable events failed: %v", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}

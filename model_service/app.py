@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 from datetime import UTC, datetime, timedelta
+from itertools import zip_longest
 from pathlib import Path
 from typing import Optional
 
@@ -177,6 +178,14 @@ def _ensure_indexes() -> None:
     # having re-run scripts/import_mongo.py against this database.
     client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
     collection = client[MONGO_DATABASE]["train_stop_events"]
+    # _run_fetch's upsert dedups on this key (see scripts/import_mongo.py's matching
+    # index) - created here too so a deploy that never ran that script still gets the
+    # uniqueness guarantee instead of silently accumulating duplicate rows.
+    collection.create_index(
+        [("service_date", ASCENDING), ("train_id", ASCENDING), ("station_id", ASCENDING), ("stop_sequence", ASCENDING)],
+        unique=True,
+        name="service_train_station_stop",
+    )
     collection.create_index(
         [("train_number", ASCENDING), ("station_name", ASCENDING), ("planned_arrival_time", ASCENDING)],
         name="train_station_arrival",
@@ -252,6 +261,7 @@ def train_stop_events_status() -> dict:
         latest = list(
             collection.find({}, {"_id": 0}).sort("planned_arrival_time", DESCENDING).limit(10)
         )
+        earliest = collection.find_one({}, {"_id": 0, "planned_arrival_time": 1}, sort=[("planned_arrival_time", ASCENDING)])
     except Exception as error:  # noqa: BLE001 - surface as "unknown", not a 500
         return {"state": "unknown", "error": str(error)}
 
@@ -262,6 +272,7 @@ def train_stop_events_status() -> dict:
 
     return {
         "count": count,
+        "firstUpdatedAt": earliest["planned_arrival_time"].isoformat() if earliest else None,
         "lastUpdatedAt": latest[0]["planned_arrival_time"] if latest else None,
         "latest": latest,
     }
@@ -483,13 +494,20 @@ def list_calls(limit: int = 100) -> dict:
 
 
 @app.get("/risk/lines")
-def risk_lines(limit: int = 10, min_events: int = 5) -> dict:
+def risk_lines(limit: int = 10, min_events: int = 5, sort_by: str = "delay") -> dict:
     """Highest-risk routes ranked by real historical delay/cancellation, from
     train_stop_events (not from logged prediction calls).
+
+    sort_by picks which risk dimension ranks the list ("delay" or "cancel") - the two
+    can disagree (a route with one huge outlier vs. one that cancels often), so callers
+    ask for one or the other rather than getting a single blended ranking.
 
     Runs as a Mongo aggregation pipeline instead of loading the collection into a
     pandas frame - this only ever needs the grouped-and-sorted result, so there's
     no reason to pull millions of rows into the app's memory to compute it."""
+    sort_field = {"delay": "avgDelayMin", "cancel": "cancelRate"}.get(sort_by)
+    if sort_field is None:
+        raise HTTPException(status_code=400, detail="sort_by must be 'delay' or 'cancel'")
     try:
         client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
         # $toDate/$toInt tolerate both the real fetch pipeline's native BSON
@@ -521,7 +539,7 @@ def risk_lines(limit: int = 10, min_events: int = 5) -> dict:
                 }
             },
             {"$match": {"events": {"$gte": min_events}}},
-            {"$sort": {"avgDelayMin": -1}},
+            {"$sort": {sort_field: -1}},
             {"$limit": limit},
         ]
         rows = list(client[MONGO_DATABASE]["train_stop_events"].aggregate(pipeline))
@@ -595,6 +613,118 @@ def stats() -> dict:
         cache.setex(cache_key, 86400, json.dumps(result))
 
     return result
+
+
+@app.get("/stats/notable")
+def notable_events(limit: int = 5, skip: int = 0) -> dict:
+    """A handful of standout delays/cancellations from the last 7 days of data, for the
+    landing page's rotating example widget. Anchored to the dataset's own latest event
+    time rather than wall-clock now, same reasoning as /history: the imported dataset can
+    lag behind real time. Cached for a day, same as /stats.
+
+    skip lets the landing page page through the same ranked ordering instead of only ever
+    seeing the single biggest entries - each facet is fetched skip+limit deep and the
+    interleaved result is sliced, so the ordering stays stable across pages."""
+    cache = cache_client()
+    cache_key = f"stats:notable:v1:{skip}:{limit}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached:
+            return json.loads(cached)
+
+    try:
+        client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
+        collection = client[MONGO_DATABASE]["train_stop_events"]
+        latest = collection.find_one(sort=[("planned_arrival_time", DESCENDING)])
+        if latest is None:
+            return {"events": []}
+        week_ago = latest["planned_arrival_time"] - timedelta(days=7)
+
+        pipeline = [
+            {
+                "$match": {
+                    "planned_arrival_time": {"$gte": week_ago},
+                    "destination_station": {"$nin": [None, ""]},
+                }
+            },
+            {
+                "$addFields": {
+                    "cancelled_num": {"$convert": {"input": "$cancelled", "to": "int", "onError": 0, "onNull": 0}},
+                    "delay_min": {
+                        "$divide": [
+                            {
+                                "$subtract": [
+                                    {"$convert": {"input": "$actual_arrival_time", "to": "date", "onError": None, "onNull": None}},
+                                    {"$convert": {"input": "$planned_arrival_time", "to": "date", "onError": None, "onNull": None}},
+                                ]
+                            },
+                            60000,
+                        ]
+                    },
+                }
+            },
+            {
+                "$facet": {
+                    "delays": [
+                        {"$match": {"cancelled_num": 0, "delay_min": {"$ne": None}}},
+                        {"$sort": {"delay_min": -1}},
+                        {"$limit": skip + limit},
+                    ],
+                    "cancellations": [
+                        {"$match": {"cancelled_num": 1}},
+                        {"$sort": {"planned_arrival_time": -1}},
+                        {"$limit": skip + limit},
+                    ],
+                }
+            },
+        ]
+        result = list(collection.aggregate(pipeline))[0]
+    except Exception as error:  # noqa: BLE001 - no real data fetched yet is a normal cold-start state
+        logger.warning("stats/notable aggregation failed: %s", error)
+        return {"events": []}
+
+    def scheduled_time(row):
+        departure = row.get("planned_departure_time")
+        return (departure or row["planned_arrival_time"]).strftime("%H:%M")
+
+    events = []
+    for row in result["delays"]:
+        events.append(
+            {
+                "trainNumber": row.get("train_number"),
+                "trainType": row.get("train_type"),
+                "origin": row.get("origin_station") or "",
+                "destination": row.get("destination_station") or "",
+                "scheduledTime": scheduled_time(row),
+                "date": row["planned_arrival_time"].date().isoformat(),
+                "delayMinutes": round(row["delay_min"]),
+                "cancelled": False,
+            }
+        )
+    for row in result["cancellations"]:
+        events.append(
+            {
+                "trainNumber": row.get("train_number"),
+                "trainType": row.get("train_type"),
+                "origin": row.get("origin_station") or "",
+                "destination": row.get("destination_station") or "",
+                "scheduledTime": scheduled_time(row),
+                "date": row["planned_arrival_time"].date().isoformat(),
+                "delayMinutes": None,
+                "cancelled": True,
+            }
+        )
+
+    delays = [e for e in events if not e["cancelled"]]
+    cancellations = [e for e in events if e["cancelled"]]
+    interleaved = [e for pair in zip_longest(delays, cancellations) for e in pair if e is not None]
+    events = interleaved[skip : skip + limit]
+    response = {"events": events}
+
+    if cache is not None:
+        cache.setex(cache_key, 86400, json.dumps(response))
+
+    return response
 
 
 @app.get("/history")

@@ -163,6 +163,28 @@ func connectionRisk(legIndex, transferMinutes int, leg model.ItineraryLegResult)
 	return risk
 }
 
+// NotableEvents proxies the landing page's rotating top-delay/cancellation examples
+// straight through to the model service, which caches the underlying aggregation for a day.
+// skip/limit pass through as-is so the landing page can page through the ranking instead
+// of only ever seeing the same handful of entries.
+func (s *Service) NotableEvents(skip, limit int) ([]byte, int, error) {
+	query := url.Values{}
+	query.Set("skip", fmt.Sprintf("%d", skip))
+	query.Set("limit", fmt.Sprintf("%d", limit))
+
+	resp, err := s.httpClient.Get(s.modelServiceURL + "/stats/notable?" + query.Encode())
+	if err != nil {
+		return nil, 0, fmt.Errorf("call model service: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read model service response: %w", err)
+	}
+	return body, resp.StatusCode, nil
+}
+
 // History proxies the click-through delay-history list straight through to the model
 // service - it's read-only display data, not something the backend needs to reshape.
 func (s *Service) History(trainNumber, station string, limit int) ([]byte, int, error) {
