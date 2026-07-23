@@ -101,6 +101,7 @@ jobs:
         run: |
           npx web-ext sign \
             --source-dir=firefox-extension \
+            --amo-metadata=firefox-extension/amo-metadata.json \
             --api-key="$AMO_JWT_ISSUER" \
             --api-secret="$AMO_JWT_SECRET" \
             --channel=listed
