@@ -272,7 +272,7 @@ def train_stop_events_status() -> dict:
 
     return {
         "count": count,
-        "firstUpdatedAt": earliest["planned_arrival_time"].isoformat() if earliest else None,
+        "firstUpdatedAt": earliest["planned_arrival_time"].isoformat() if earliest and earliest.get("planned_arrival_time") else None,
         "lastUpdatedAt": latest[0]["planned_arrival_time"] if latest else None,
         "latest": latest,
     }
