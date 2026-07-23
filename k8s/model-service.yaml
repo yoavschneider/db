@@ -13,7 +13,7 @@ spec:
     spec:
       containers:
         - name: model-service
-          image: ghcr.io/yoavschneider/db-model-service:sha-2f54364
+          image: ghcr.io/yoavschneider/db-model-service:sha-15ee1f8
           env:
             - name: MONGO_URI
               valueFrom: { secretKeyRef: { name: mongo-credentials, key: uri } }
