@@ -14,6 +14,14 @@ spec:
       containers:
         - name: model-service
           image: ghcr.io/yoavschneider/db-model-service:sha-9bc0123
+          resources:
+            requests: { memory: 512Mi, cpu: 100m }
+            # /data/fetch streams+batches parquet (see model_service/app.py's
+            # _run_fetch) to bound peak rows in memory, but pandas/pyarrow
+            # overhead per batch plus the loaded LightGBM model still needs
+            # real headroom on top of that; 4Gi leaves room for spikes
+            # without letting one runaway job starve the node's other pods.
+            limits: { memory: 4Gi, cpu: "2" }
           env:
             - name: MONGO_URI
               valueFrom: { secretKeyRef: { name: mongo-credentials, key: uri } }
