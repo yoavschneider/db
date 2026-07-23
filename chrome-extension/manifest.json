@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bahn Delay Overlay",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Annotates bahn.de train search results with estimated delays from a local backend.",
   "host_permissions": [
     "*://*.bahn.de/*",

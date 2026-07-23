@@ -75,15 +75,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
-      # ponytail: HEAD^ diff instead of a paths filter on the whole workflow,
-      # so this job alone skips no-op runs without gating the other images'
-      # builds on firefox-extension/** changes too.
+      # ponytail: diff against the pre-push SHA instead of a paths filter on
+      # the whole workflow, so this job alone skips no-op runs without
+      # gating the other images' builds on firefox-extension/** changes too.
+      # Must be github.event.before, not HEAD^ - a push can carry more than
+      # one commit, and HEAD^ only ever looks at the newest commit's parent,
+      # silently missing a firefox-extension/ change from an earlier commit
+      # in the same push.
       - name: Check for extension changes
         id: changed
         run: |
-          if git diff --quiet HEAD^ HEAD -- firefox-extension/; then
+          before="${{ github.event.before }}"
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$before" HEAD -- firefox-extension/; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
