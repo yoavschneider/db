@@ -14,6 +14,11 @@
 
   let scanTimer = null;
   const estimatesByTrain = new Map();
+  // Keyed by the ordered sequence of DB train numbers in a multi-leg itinerary (see
+  // itineraryKeyFromTrainNumbers) - lets the collapsed summary row pick up the real per-leg
+  // estimate once the rider expands the Reiseplan panel for that same trip, instead of being
+  // stuck showing the "expand for estimate" hint forever.
+  const estimatesByItinerary = new Map();
 
   // ponytail: real per-train predictions are currently unavailable (see [no-data] changes
   // above), so this overlay on bahn.de's own header logo just proves the extension is
@@ -164,6 +169,21 @@
 
       card.dataset.delayOverlayProcessed = "true";
 
+      if (journey.isMultiLeg) {
+        // A transfer's own leg only has its own from/to a click away in the expanded
+        // Reiseplan panel - faking a single-leg estimate off just the first train's number
+        // would misreport the whole trip, so point at the real per-leg numbers instead.
+        // If the rider already expanded that Reiseplan panel (see estimatesByItinerary),
+        // show the real numbers right away instead of the hint.
+        const cachedItinerary = estimatesByItinerary.get(journey.itineraryKey);
+        if (cachedItinerary) {
+          applyEstimateToItinerary(journey.itineraryKey, cachedItinerary);
+        } else {
+          renderMultiLegHint(card);
+        }
+        continue;
+      }
+
       const key = canonicalTrainNumber(journey.trainNumber);
       const existingEstimate = estimatesByTrain.get(key);
       if (existingEstimate) {
@@ -183,6 +203,10 @@
     for (const [, { trainNumber, estimate }] of estimatesByTrain) {
       applyEstimateToTrain(trainNumber, estimate);
     }
+
+    for (const [itineraryKey, estimate] of estimatesByItinerary) {
+      applyEstimateToItinerary(itineraryKey, estimate);
+    }
   }
 
   // ponytail: the collapsed summary card and the expanded Reiseplan panel are
@@ -191,6 +215,13 @@
   // key, or the mismatch causes a duplicate /api/v1/estimate request.
   function canonicalTrainNumber(raw) {
     return (raw || "").replace(/\s+/g, "").toUpperCase();
+  }
+
+  // Identifies a multi-leg itinerary by its ordered sequence of DB train numbers - the
+  // collapsed summary row (parseJourney) and the expanded Reiseplan panel (handleReiseplanCard)
+  // compute this from their own independent data and meet in the middle via estimatesByItinerary.
+  function itineraryKeyFromTrainNumbers(trainNumbers) {
+    return trainNumbers.filter(Boolean).map(canonicalTrainNumber).join(">");
   }
 
   function findJourneyCards() {
@@ -212,7 +243,13 @@
       return false;
     }
 
-    return trainNumbersIn(text).length === 1 && /\d{1,2}:\d{2}/.test(text);
+    // A single result row - even with a transfer or two - only ever lists a handful of
+    // distinct trains and clock times. Without this upper bound, a wrapper div around
+    // SEVERAL rows also satisfies ">= 1 train", and findJourneyCards' ancestor-exclusion
+    // filter would then prefer that wrapper over the real per-row card, swallowing it.
+    const trainCount = trainNumbersIn(text).length;
+    const timeCount = (text.match(/\b\d{1,2}:\d{2}\b/g) || []).length;
+    return trainCount >= 1 && trainCount <= 4 && timeCount >= 2 && timeCount <= 6;
   }
 
   function parseJourney(card) {
@@ -250,7 +287,13 @@
     const departure = (vonMatch && normalize(vonMatch[1])) || stationCandidates[0] || "Unknown departure";
     const destination = (nachMatch && normalize(nachMatch[1])) || stationCandidates[1] || "Unknown destination";
     return {
+      // Cards with a transfer (1+ Umstieg) list every leg's train number, but the collapsed
+      // summary row only ever exposes the overall departure/destination and times - not the
+      // interim stations/times where legs actually split, so there's no real route to predict
+      // on here (see isMultiLeg below - those cards get a "expand for estimate" hint instead).
       trainNumber: trainNumbers[0],
+      isMultiLeg: trainNumbers.length > 1,
+      itineraryKey: itineraryKeyFromTrainNumbers(trainNumbers),
       departure,
       destination,
       departureTime: departureTimeFromMatch(timeMatches[0]),
@@ -269,9 +312,8 @@
     const abschnittData = Array.from(card.querySelectorAll(".verbindungs-abschnitt")).map((el) => {
       const departureTimeTarget = el.querySelector(".verbindungs-halt__zeit-abfahrt");
       const arrivalTimeTarget = el.querySelector(".verbindungs-halt__zeit-ankunft");
-      const stationNames = Array.from(el.querySelectorAll(".verbindungs-halt-bahnhofsinfos__name")).map(
-        (n) => normalize(n.textContent)
-      );
+      const stationNameTargets = Array.from(el.querySelectorAll(".verbindungs-halt-bahnhofsinfos__name"));
+      const stationNames = stationNameTargets.map((n) => normalize(n.textContent));
       const transferEl = el.querySelector(".verbindungs-fussweg__umstiegszeit");
       const chip = el.querySelector("ri-transport-chip.ZugnummerLabel");
       const chipText = chip && chip.shadowRoot ? normalize(chip.shadowRoot.textContent) : null;
@@ -285,7 +327,10 @@
         arrivalTimeTarget,
         from: stationNames[0] || null,
         to: stationNames[1] || null,
+        fromNameTarget: stationNameTargets[0] || null,
+        toNameTarget: stationNameTargets[1] || null,
         transferText: transferEl ? normalize(transferEl.textContent) : null,
+        transferTimeTarget: transferEl,
         chipText,
         // <ri-transport-chip> is a web component that hydrates its shadow DOM asynchronously;
         // a chip element with no text yet just hasn't finished hydrating (retry later), which
@@ -300,19 +345,30 @@
 
   // Pure core of parseReiseplanLegs, split out so it's testable without a DOM.
   function legsFromAbschnittData(abschnittData) {
-    return abschnittData.map((leg) => ({
-      departureTime: leg.departureTime,
-      departureActualTime: leg.departureActualTime,
-      departureTimeTarget: leg.departureTimeTarget,
-      arrivalTime: leg.arrivalTime,
-      arrivalActualTime: leg.arrivalActualTime,
-      arrivalTimeTarget: leg.arrivalTimeTarget,
-      from: leg.from,
-      to: leg.to,
-      transferMinutes: leg.transferText ? parseDurationMinutes(leg.transferText) : undefined,
-      trainNumber: dbTrainNumberFromChipText(leg.chipText),
-      chipPending: Boolean(leg.chipPending)
-    }));
+    return abschnittData.map((leg, i) => {
+      // The final leg's arrival IS the trip's destination - there's no transfer after it by
+      // definition, whatever stray element bahn.de's own markup might put there (e.g. a
+      // platform note or walking-directions block reusing similar structure/classes to a
+      // real transfer). Without this, that got misread as a connection risk on the
+      // destination's own arrival time.
+      const isFinalLeg = i === abschnittData.length - 1;
+      return {
+        departureTime: leg.departureTime,
+        departureActualTime: leg.departureActualTime,
+        departureTimeTarget: leg.departureTimeTarget,
+        arrivalTime: leg.arrivalTime,
+        arrivalActualTime: leg.arrivalActualTime,
+        arrivalTimeTarget: leg.arrivalTimeTarget,
+        from: leg.from,
+        to: leg.to,
+        fromNameTarget: leg.fromNameTarget,
+        toNameTarget: leg.toNameTarget,
+        transferMinutes: isFinalLeg || !leg.transferText ? undefined : parseDurationMinutes(leg.transferText),
+        transferTimeTarget: isFinalLeg ? null : leg.transferTimeTarget,
+        trainNumber: dbTrainNumberFromChipText(leg.chipText),
+        chipPending: Boolean(leg.chipPending)
+      };
+    });
   }
 
   function parseDurationMinutes(text) {
@@ -350,28 +406,93 @@
 
     const connectionByLegIndex = new Map((response.connections || []).map((c) => [c.afterLegIndex, c]));
 
-    legs.forEach((leg, i) => {
+    // First pass: compute each leg's own info/risk (needed for the shared modal below) without
+    // touching the DOM yet, since the shared modal needs the LAST leg's data even though it's
+    // used for the FIRST leg's targets too.
+    const legEntries = legs.map((leg, i) => {
       const info = legDisplayInfo(leg, response.legs[i], copy);
       const connection = connectionByLegIndex.get(i);
       const riskInfo = connection ? connectionRiskInfo(connection, copy) : null;
-      const arrivalInfo = mergeWithRisk(info, riskInfo);
-      // Departure and arrival are shown together in ONE modal regardless of which time was
-      // clicked - a rider deciding whether a connection is safe needs both, not just whichever
-      // side happened to be clicked.
-      const modalInfo = buildModalInfo(leg, info, copy);
-
-      applyTarget(leg.departureTimeTarget, info, leg, copy, { modalInfo });
-      applyTarget(leg.arrivalTimeTarget, arrivalInfo, leg, copy, { modalInfo });
-
-      // The collapsed summary row (a separate DOM element for the same train) and this
-      // expanded Reiseplan panel used to fetch the same train's estimate independently via
-      // two different endpoints, showing genuinely different modals (this Reiseplan panel
-      // has bahn.de's own official departure/arrival times; the summary row never captured
-      // those and fell back to guessing from its own prediction). Cache the FULL modalInfo
-      // (not just the bare numbers) so the summary row's scan reuses this richer version
-      // outright instead of rebuilding an inferior one from scratch.
-      cacheLegEstimate(leg, info, modalInfo, copy);
+      return { leg, info, connection, riskInfo };
     });
+
+    const lastEntry = legEntries[legEntries.length - 1];
+    const firstLeg = legs[0];
+    const lastLeg = lastEntry.leg;
+    const lastLegInfo = lastEntry.info;
+
+    // ONE modal for the WHOLE trip - every leg's departure, arrival, and transfer opens the
+    // SAME modal (same title, same overall arrival, same "Legs" list), not a different one
+    // per leg. A rider judging any part of this trip needs the same overall picture, not a
+    // patchwork that changes depending on exactly which time they happened to click.
+    const tripLeg = { trainNumber: lastLeg.trainNumber, from: firstLeg.from, to: lastLeg.to };
+    const tripModalInfo = buildModalInfo(lastLeg, lastLegInfo, copy);
+    tripModalInfo.legs = buildTripBreakdown(legEntries);
+    // A transfer with 10 min of buffer or less (see tightConnectionMinutes server-side) is
+    // risky enough that the trip's worst case isn't just "later arrival" - it's "you don't
+    // make a later connection at all", called out by name wherever it happens in the trip.
+    const riskyIndex = legEntries.findIndex(({ connection }) => connection && (connection.risk === "high" || connection.risk === "tight"));
+    if (riskyIndex !== -1) {
+      tripModalInfo.missedConnectionStation = legEntries[riskyIndex].leg.to;
+    }
+
+    legEntries.forEach(({ leg, info, connection, riskInfo }) => {
+      const arrivalInfo = mergeWithRisk(info, riskInfo);
+
+      applyTarget(leg.departureTimeTarget, info, tripLeg, copy, { modalInfo: tripModalInfo });
+      applyTarget(leg.arrivalTimeTarget, arrivalInfo, tripLeg, copy, { modalInfo: tripModalInfo });
+      // riskInfo also gets folded into the arrival time's hover text above, but that's
+      // invisible whenever the arrival already has its own delay estimate to show - so flag
+      // it visibly right on the "14 min Umstieg" line too, where a rider is actually looking.
+      const worstCaseDelay = info && info.kind === "inline"
+        ? (typeof info.worstCase === "number" ? info.worstCase : info.delayMinutes)
+        : null;
+      const remainingBuffer = connection && typeof worstCaseDelay === "number"
+        ? connection.transferMinutes - worstCaseDelay
+        : null;
+      applyConnectionRiskMarker(leg.transferTimeTarget, riskInfo, remainingBuffer, tripLeg, copy, tripModalInfo);
+
+      // The collapsed summary row (a separate DOM element for the same train) fetches this
+      // same leg's train independently elsewhere on the page (a genuinely different, unrelated
+      // trip using the same train number) - that reuse is per-LEG, not per-trip, so it keeps
+      // its own from/to/modal instead of this trip's shared one (and skips the trip-wide
+      // "Legs" breakdown, which wouldn't make sense out of context).
+      cacheLegEstimate(leg, info, buildModalInfo(leg, info, copy), copy);
+    });
+
+    // Same "off-script in the worst case" treatment as the modal's collapsed remaining-legs
+    // chain, right on the Reiseplan panel itself - cross out every station name AND time past
+    // the missed connection so it reads as unreachable at a glance, not just inside the modal.
+    // Runs AFTER the loop above (which already colored these same times with their own delay
+    // estimate) so this crossed-out version wins instead of being overwritten by it - just
+    // adding a CSS class to bahn.de's own elements didn't reliably override its own styling.
+    if (riskyIndex !== -1) {
+      for (let i = riskyIndex + 1; i < legEntries.length; i++) {
+        const { leg } = legEntries[i];
+        for (const target of [leg.fromNameTarget, leg.toNameTarget, leg.departureTimeTarget, leg.arrivalTimeTarget]) {
+          markUnreachable(target);
+        }
+      }
+    }
+
+    // The trip's OVERALL arrival is just the last leg's own arrival - cache it under the
+    // full itinerary's train-number sequence so a matching collapsed summary row (which only
+    // ever shows that one overall arrival time) can pick it up too, see estimatesByItinerary.
+    if (legs.length > 1 && lastLegInfo && lastLegInfo.kind === "inline") {
+      const itineraryKey = itineraryKeyFromTrainNumbers(legs.map((leg) => leg.trainNumber));
+      const reimbursementEligible = typeof lastLegInfo.delayMinutes === "number" && lastLegInfo.delayMinutes >= 60;
+      estimatesByItinerary.set(itineraryKey, {
+        hint: lastLegInfo.hint,
+        legDelays: [lastLegInfo.delayMinutes],
+        legDelaysHigh: [lastLegInfo.worstCase],
+        legCancellation: [lastLegInfo.cancellationProbability],
+        legSpike: [lastLegInfo.spikeProbability],
+        copy,
+        reimbursementEligible,
+        meta: tripLeg,
+        modalInfo: tripModalInfo
+      });
+    }
   }
 
   function cacheLegEstimate(leg, info, modalInfo, copy) {
@@ -393,16 +514,14 @@
       hint: info ? info.hint : null,
       departure: {
         plannedTime: leg.departureTime,
-        actualTime: leg.departureActualTime,
-        worstCase: info && info.kind === "inline" ? info.worstCase : null
+        actualTime: leg.departureActualTime
       },
       arrival: {
         plannedTime: leg.arrivalTime,
         actualTime: leg.arrivalActualTime,
         delayMinutes: info && info.kind === "inline" ? info.delayMinutes : null,
         worstCase: info && info.kind === "inline" ? info.worstCase : null,
-        cancellationProbability: info && info.kind === "inline" ? info.cancellationProbability : null,
-        spikeProbability: info && info.kind === "inline" ? info.spikeProbability : null
+        cancellationProbability: info && info.kind === "inline" ? info.cancellationProbability : null
       }
     };
   }
@@ -441,16 +560,182 @@
   const CONNECTION_RISK_COPY = {
     unknown: (copy) => ["bahn-delay-overlay__time-hint--risk-unknown", "?", copy.connectionRiskUnknown],
     high: (copy) => ["bahn-delay-overlay__time-hint--delayed", "⚠", copy.connectionRiskHigh],
-    tight: (copy) => ["bahn-delay-overlay__time-hint--risk-tight", "⚠", copy.connectionRiskTight]
+    // Red, not just amber, for "tight" too - a transfer with 10 min of buffer or less left in
+    // the worst case is risky enough to flag the same as one that's already blown, not merely
+    // "worth a glance".
+    tight: (copy) => ["bahn-delay-overlay__time-hint--delayed", "⚠", copy.connectionRiskTight],
+    // Still shown (green), not suppressed - the modal's "Changes" list already shows every
+    // connection's realistic buffer regardless of risk, so the page itself must match that or
+    // a comfortable connection just looks silently un-updated ("wasn't updated") next to it.
+    ok: (copy) => ["bahn-delay-overlay__time-hint--on-time", "✓", copy.connectionRiskOk]
   };
 
   function connectionRiskInfo(connection, copy) {
     const marker = CONNECTION_RISK_COPY[connection.risk];
     if (!marker) {
-      return null; // "ok": buffer comfortably covers the predicted delay, nothing to flag
+      return null;
     }
     const [markerClass, label, hint] = marker(copy);
     return { markerClass, label, hint };
+  }
+
+  // A remaining buffer this small isn't just "risky", it reads as "you probably won't make
+  // it" - a big "!" and dedicated wording for that, on top of the red color already used for
+  // "tight" in general.
+  const LIKELY_MISS_BUFFER_MINUTES = 5;
+
+  // Puts the risk marker directly on the "14 min Umstieg" transfer line itself, not just
+  // folded into the arrival time's hover text (see caller) - a rider scanning for whether
+  // their transfer is safe is looking at this line, not the arrival clock.
+  // "high"/"tight"/"unknown" -> the SAME crossed-out-original/colored-estimate styling used
+  // for departure and arrival times (see renderDetailTime) - one visual language for "a time
+  // got worse", instead of a second one just for transfers.
+  function riskStatusSuffix(riskInfo) {
+    return riskInfo.markerClass.replace("bahn-delay-overlay__time-hint--", "");
+  }
+
+  // REPLACES the target's content with a fresh crossed-out span, rather than just adding a
+  // class to bahn.de's own element - a plain classList.add on their native markup didn't
+  // reliably override their own styling, the same reason every other visual override in this
+  // file (see renderDetailTime) replaces content instead of decorating what's already there.
+  function markUnreachable(target) {
+    if (!target) {
+      return;
+    }
+    const span = document.createElement("span");
+    span.className = "bahn-delay-overlay__station-unreachable";
+    span.textContent = target.textContent;
+    target.replaceChildren(span);
+  }
+
+  // One row per leg (worst-case arrival) interleaved with one row per change (worst-case
+  // remaining buffer) - the modal's "Legs" section. Once a change is risky enough to flag as a
+  // missed connection, everything after it is off-script in the worst case: the exact times on
+  // those later legs wouldn't mean anything, so they're collapsed into a single station chain
+  // instead of pretending to predict them individually.
+  function buildTripBreakdown(legEntries) {
+    const rows = [];
+    for (let i = 0; i < legEntries.length; i++) {
+      const { leg, info, connection, riskInfo } = legEntries[i];
+      const hasInline = Boolean(info) && info.kind === "inline";
+      const arrivalWorstCase = hasInline && typeof info.worstCase === "number"
+        ? formatEstimatedTime(leg.arrivalTime, info.worstCase)
+        : leg.arrivalTime;
+      rows.push({ type: "leg", from: leg.from, to: leg.to, departureTime: leg.departureTime, arrivalWorstCase });
+
+      if (!connection) {
+        continue;
+      }
+
+      const worstCaseDelay = hasInline
+        ? (typeof info.worstCase === "number" ? info.worstCase : info.delayMinutes)
+        : null;
+      const worstCaseRemaining = typeof worstCaseDelay === "number" ? connection.transferMinutes - worstCaseDelay : null;
+      rows.push({
+        type: "change",
+        station: leg.to,
+        transferMinutes: connection.transferMinutes,
+        // Clamped at 0 for display - a negative buffer just means "already gone", not a
+        // meaningful count of minutes.
+        worstCaseRemaining: typeof worstCaseRemaining === "number" ? Math.max(0, worstCaseRemaining) : null,
+        averageRemaining: hasInline && typeof info.delayMinutes === "number" ? connection.transferMinutes - info.delayMinutes : null,
+        statusSuffix: riskInfo ? riskStatusSuffix(riskInfo) : (typeof worstCaseRemaining === "number" ? "on-time" : "risk-unknown")
+      });
+
+      if (connection.risk === "high" || connection.risk === "tight") {
+        rows.push({ type: "remaining-chain", chain: [leg.to, ...legEntries.slice(i + 1).map((entry) => entry.leg.to)] });
+        break;
+      }
+    }
+    return rows;
+  }
+
+  function applyConnectionRiskMarker(transferTarget, riskInfo, remainingBufferMinutes, leg, copy, modalInfo) {
+    if (!transferTarget || !riskInfo) {
+      return;
+    }
+    // Whenever the numbers are known, REPLACE the element's own text (bahn.de's "14 min")
+    // with it crossed out next to what's realistically left of it - exactly like a departure/
+    // arrival time (see renderDetailTime). Appending alongside the original instead of
+    // replacing it just duplicated the number ("14min 14 min 5 min"). Falls back to the plain
+    // risk label only for "unknown" (no worst-case delay to subtract).
+    if (typeof remainingBufferMinutes === "number") {
+      const displayRemaining = Math.max(0, remainingBufferMinutes);
+      const likelyMiss = remainingBufferMinutes < LIKELY_MISS_BUFFER_MINUTES;
+      const hint = likelyMiss ? copy.connectionLikelyMiss : riskInfo.hint;
+
+      const original = document.createElement("span");
+      original.className = "bahn-delay-overlay__original-time";
+      original.textContent = transferTarget.textContent;
+
+      const estimated = document.createElement("span");
+      estimated.className = [
+        "bahn-delay-overlay__estimated-time",
+        `bahn-delay-overlay__estimated-time--${riskStatusSuffix(riskInfo)}`,
+        "bahn-delay-overlay__estimated-time--clickable",
+        // On its own row and never split mid-number - a flex/grid ancestor (bahn.de's own
+        // layout) can lay OUR two children out as a row regardless of "display: block" on one
+        // of them, since flex/grid items ignore that - the wrapper below (which WE fully
+        // control the layout of) is what actually guarantees the stack, this is just belt and
+        // braces for a plain block ancestor.
+        "bahn-delay-overlay__estimated-time--block"
+      ].join(" ");
+      estimated.textContent = `${displayRemaining} ${copy.minute}`;
+      estimated.setAttribute("aria-label", hint);
+      estimated.title = hint;
+      estimated.addEventListener("click", () => openDetailModal(leg, modalInfo, copy));
+
+      // original/estimated stacked - a span WE fully own, so it stacks regardless of what
+      // layout mode (flex/grid/block) bahn.de's own ancestor element around it happens to use.
+      const timesColumn = document.createElement("span");
+      timesColumn.className = "bahn-delay-overlay__transfer-times";
+      timesColumn.append(original, estimated);
+
+      // bahn.de's actual DOM here (confirmed by inspecting the live page, not guessed):
+      //   .verbindungs-fussweg__zeile                     <- the whole grey row (2 levels up)
+      //     .verbindungs-abschnitt-zeile__zeit             <- transferTarget's PARENT (just "13min")
+      //     .verbindungs-abschnitt-zeile__icons
+      //     .verbindungs-abschnitt-zeile__description      <- "Umstieg" + their own "verlängern" button
+      // transferTarget.parentElement is only the time column, NOT the row - that's why both
+      // the row-wide highlight and the "likely to miss" label ended up stuck on the left before.
+      const row = transferTarget.closest(".verbindungs-fussweg__zeile") || transferTarget.parentElement;
+
+      // The WHOLE grey "Umstieg" row (not just the time on its left) turns yellow - but only
+      // when the connection is actually at risk (tight/high), not a comfortable one - a class
+      // added straight to bahn.de's own row container. Their own grey background sets a plain
+      // (non-!important) color, so ours - later in the cascade and marked !important as
+      // insurance - wins where a plain class alone didn't visibly show through earlier.
+      if (riskStatusSuffix(riskInfo) === "delayed") {
+        // Red for the worse half of that range (< 5 min - likely to miss), yellow for the
+        // rest (5-10 min - tight but not necessarily lost).
+        row.classList.add(likelyMiss
+          ? "bahn-delay-overlay__transfer-row-highlight--red"
+          : "bahn-delay-overlay__transfer-row-highlight");
+      }
+
+      const wrapper = document.createElement("span");
+
+      if (likelyMiss) {
+        const bang = document.createElement("span");
+        bang.className = "bahn-delay-overlay__transfer-bang";
+        bang.textContent = "!";
+        bang.setAttribute("aria-label", hint);
+        bang.title = hint;
+        wrapper.append(bang);
+      }
+      wrapper.append(timesColumn);
+
+      transferTarget.replaceChildren(wrapper);
+      return;
+    }
+
+    const marker = document.createElement("span");
+    marker.className = `bahn-delay-overlay__time-hint bahn-delay-overlay__time-hint--clickable ${riskInfo.markerClass}`;
+    marker.textContent = ` (${riskInfo.label})`;
+    marker.setAttribute("aria-label", riskInfo.hint);
+    marker.title = riskInfo.hint;
+    marker.addEventListener("click", () => openDetailModal(leg, modalInfo, copy));
+    transferTarget.append(marker);
   }
 
   function mergeWithRisk(info, riskInfo) {
@@ -511,17 +796,20 @@
   // Circular progress-ring gauge for the arrival cancellation chance, positioned top-right
   // of the modal - all interpolated values here are numbers we computed ourselves (never
   // user/page-controlled text), so building it via innerHTML is safe.
-  function renderRiskGauge(pct, caption, color) {
+  // pct is the raw (unrounded) percentage - below 1% we show "low" rather than a
+  // misleadingly precise "0%", since it's rounding noise, not an actual zero risk.
+  function renderRiskGauge(pct, caption, color, lowLabel) {
     const size = 64;
     const stroke = 6;
     const radius = (size - stroke) / 2;
     const circumference = 2 * Math.PI * radius;
     const offset = circumference * (1 - Math.min(Math.max(pct, 0), 100) / 100);
+    const label = pct > 0 && pct < 1 ? lowLabel : `${Math.round(pct)}%`;
 
     const wrapper = document.createElement("div");
     wrapper.className = "bahn-delay-overlay__modal-gauge";
     wrapper.setAttribute("role", "img");
-    wrapper.setAttribute("aria-label", `${pct}% ${caption}`);
+    wrapper.setAttribute("aria-label", `${label} ${caption}`);
     wrapper.innerHTML = `
       <div class="bahn-delay-overlay__modal-gauge-ring">
         <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
@@ -530,7 +818,7 @@
             stroke-dasharray="${circumference}" stroke-dashoffset="${offset}" stroke-linecap="round"
             transform="rotate(-90 ${size / 2} ${size / 2})" />
         </svg>
-        <span class="bahn-delay-overlay__modal-gauge-label">${pct}%</span>
+        <span class="bahn-delay-overlay__modal-gauge-label">${label}</span>
       </div>
       <span class="bahn-delay-overlay__modal-gauge-caption">${caption}</span>
     `;
@@ -550,7 +838,9 @@
     });
 
     const dialog = document.createElement("div");
-    dialog.className = "bahn-delay-overlay__modal";
+    dialog.className = info.missedConnectionStation
+      ? "bahn-delay-overlay__modal bahn-delay-overlay__modal--risk"
+      : "bahn-delay-overlay__modal";
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
 
@@ -568,48 +858,41 @@
     const cancellationProbability = info.arrival && typeof info.arrival.cancellationProbability === "number"
       ? info.arrival.cancellationProbability
       : null;
-    const spikeProbability = info.arrival && typeof info.arrival.spikeProbability === "number"
-      ? info.arrival.spikeProbability
-      : null;
     const gauges = document.createElement("div");
     gauges.className = "bahn-delay-overlay__modal-gauges";
     if (cancellationProbability !== null) {
-      gauges.append(renderRiskGauge(Math.round(cancellationProbability * 100), copy.cancellationRisk, "#c62828"));
-    }
-    if (spikeProbability !== null) {
-      gauges.append(renderRiskGauge(Math.round(spikeProbability * 100), copy.spikeRisk, "#e08b00"));
+      gauges.append(renderRiskGauge(cancellationProbability * 100, copy.cancellationRisk, "#c62828", copy.riskLow));
     }
     const gauge = gauges.childElementCount > 0 ? gauges : null;
 
     // Worst-case prediction by default, but once bahn.de has acknowledged a real delay
     // (actualTime known) that's ground truth - show it instead so title and body agree.
     const hasOfficialArrival = info.arrival && info.arrival.actualTime && info.arrival.actualTime !== info.arrival.plannedTime;
-    const hasOfficialDeparture = info.departure && info.departure.actualTime && info.departure.actualTime !== info.departure.plannedTime;
 
-    const departureClock = hasOfficialDeparture
-      ? info.departure.actualTime
-      : info.departure && info.departure.plannedTime && typeof info.departure.worstCase === "number"
-        ? formatEstimatedTime(info.departure.plannedTime, info.departure.worstCase)
-        : null;
     const arrivalClock = hasOfficialArrival
       ? info.arrival.actualTime
       : info.arrival && typeof info.arrival.worstCase === "number"
         ? formatEstimatedTime(info.arrival.plannedTime, info.arrival.worstCase)
         : null;
 
-    // One combined "worst-case: departure -> arrival" row - a rider judging a connection
-    // needs both ends at a glance, not two separate lines to cross-reference.
-    const subtitleText = departureClock && arrivalClock
-      ? copy.worstCaseRangeSubtitle(departureClock, arrivalClock)
+    // The arrival's OWN scheduled time against its OWN worst-case estimate - departure and
+    // arrival are two different stations, so pairing them here read like a single (wrong)
+    // range instead of "how much later could THIS arrival be". Skipped entirely when the
+    // worst case is actually "you miss the connection at X" - that single line below says
+    // more than a bare time range would, not an addition to it.
+    const subtitleText = info.missedConnectionStation
+      ? copy.missedConnectionSubtitle(info.missedConnectionStation)
       : arrivalClock
-        ? (hasOfficialArrival ? copy.arrivalActualSubtitle(arrivalClock) : copy.arrivalWorstCaseSubtitle(arrivalClock))
+        ? (hasOfficialArrival ? copy.arrivalActualSubtitle(arrivalClock) : copy.worstCaseRangeSubtitle(info.arrival.plannedTime, arrivalClock))
         : null;
 
     const headerText = document.createElement("div");
     headerText.append(title);
     if (subtitleText) {
       const subtitle = document.createElement("p");
-      subtitle.className = "bahn-delay-overlay__modal-subtitle";
+      subtitle.className = info.missedConnectionStation
+        ? "bahn-delay-overlay__modal-subtitle bahn-delay-overlay__modal-subtitle--risk"
+        : "bahn-delay-overlay__modal-subtitle";
       subtitle.textContent = subtitleText;
       headerText.append(subtitle);
     }
@@ -648,6 +931,52 @@
       explainer.className = "bahn-delay-overlay__modal-disclaimer";
       explainer.textContent = copy.modalExplainer;
       elements.push(explainer);
+    }
+
+    // One row per leg (worst-case arrival) and one row per change (worst-case remaining
+    // buffer) - a rider can see the whole trip's worst case at a glance, not just whichever
+    // leg's modal they happened to open. Once a change is risky enough to be a missed
+    // connection, the rows after it collapse into a single "these stops are off-script" chain.
+    if (Array.isArray(info.legs) && info.legs.length > 0) {
+      const heading = document.createElement("p");
+      heading.className = "bahn-delay-overlay__modal-subheading";
+      heading.textContent = copy.legsHeading;
+      elements.push(heading);
+
+      const list = document.createElement("ul");
+      list.className = "bahn-delay-overlay__modal-connections";
+      for (const row of info.legs) {
+        const item = document.createElement("li");
+
+        if (row.type === "leg") {
+          item.append(`${row.from || "?"} → ${row.to || "?"}: ${row.departureTime || "?"} → ${row.arrivalWorstCase || "?"}`);
+        } else if (row.type === "change") {
+          // Prefixed so a change row reads as distinct from a leg row at a glance, not just
+          // "another station name with a colon" easy to mistake for a leg's own arrival.
+          item.append(`${copy.changeIcon} ${copy.changeAtLabel(row.station || "?")}: `);
+          if (typeof row.worstCaseRemaining === "number") {
+            const original = document.createElement("span");
+            original.className = "bahn-delay-overlay__original-time";
+            original.textContent = `${row.transferMinutes} ${copy.minute}`;
+
+            const estimated = document.createElement("span");
+            estimated.className = `bahn-delay-overlay__estimated-time bahn-delay-overlay__estimated-time--${row.statusSuffix}`;
+            estimated.textContent = `${row.worstCaseRemaining} ${copy.minute}`;
+
+            item.append(original, " ", estimated);
+            if (typeof row.averageRemaining === "number") {
+              item.append(` (${copy.connectionAverageNote(row.averageRemaining)})`);
+            }
+          } else {
+            item.append(`${row.transferMinutes} ${copy.minute}`);
+          }
+        } else if (row.type === "remaining-chain") {
+          item.className = "bahn-delay-overlay__modal-connections-item--unreachable";
+          item.textContent = `${row.chain.join(" → ")} (${copy.remainingLegs})`;
+        }
+        list.append(item);
+      }
+      elements.push(list);
     }
 
     const disclaimer = document.createElement("p");
@@ -789,6 +1118,46 @@
   function splitTrainNumber(combined) {
     const match = (combined || "").match(/^([A-Za-z]+)\s?(\d{1,5})$/);
     return match ? { type: match[1], number: match[2] } : { type: "unknown", number: combined };
+  }
+
+  // A transfer's own from/to (and thus a real per-leg estimate) only exist once the rider
+  // expands the Reiseplan panel - flag that instead of faking a whole-trip number here.
+  // bahn.de's own "Details" control expands the Reiseplan panel for this row - clicking the
+  // greyed-out arrival time should do exactly that, not just poke the row and hope.
+  function findDetailsToggle(card) {
+    const candidates = Array.from(card.querySelectorAll("button, a, [role='button']"));
+    return candidates.find((el) => /^details$/i.test(normalize(el.textContent))) || null;
+  }
+
+  function expandCardDetails(card) {
+    (findDetailsToggle(card) || card).click();
+  }
+
+  function renderMultiLegHint(card) {
+    const copy = getCopy();
+    const timeTargets = findTimeTargets(card);
+    if (!timeTargets.length) {
+      return;
+    }
+    const arrivalTarget = timeTargets[timeTargets.length - 1];
+    // Styled and wired up directly on the SAME element findTimeTargets already returned -
+    // no wrapping child span - so its text content is untouched and this element is still
+    // found (and cleanly upgraded, see applyEstimateToItinerary's cleanup) once the rider
+    // expands the Reiseplan panel for this trip and a real estimate becomes available.
+    arrivalTarget.classList.add(
+      "bahn-delay-overlay__estimated-time",
+      "bahn-delay-overlay__estimated-time--risk-unknown",
+      "bahn-delay-overlay__estimated-time--clickable",
+      "bahn-delay-overlay__multileg-pending"
+    );
+    arrivalTarget.title = copy.multiLegExpandHint;
+    arrivalTarget.setAttribute("aria-label", copy.multiLegExpandHint);
+    const onClick = (event) => {
+      event.stopPropagation();
+      expandCardDetails(card);
+    };
+    arrivalTarget.addEventListener("click", onClick);
+    arrivalTarget.__multiLegPendingHandler = onClick;
   }
 
   // Built via the SAME legDisplayInfo function the Reiseplan pipeline uses (estimate is
@@ -943,6 +1312,57 @@
     }
   }
 
+  // Same idea as applyEstimateToTrain, but matches a collapsed multi-leg summary row by its
+  // whole ordered train-number sequence instead of a single train number.
+  function applyEstimateToItinerary(itineraryKey, estimate) {
+    const matchingScopes = Array.from(document.querySelectorAll(CARD_SELECTOR))
+      .filter((node) => {
+        if (!(node instanceof HTMLElement)) {
+          return false;
+        }
+
+        const trainNumbers = trainNumbersIn(normalize(node.innerText));
+        return trainNumbers.length > 1 && itineraryKeyFromTrainNumbers(trainNumbers) === itineraryKey;
+      });
+
+    const scopes = matchingScopes.filter(
+      (node) => !matchingScopes.some((ancestor) => ancestor !== node && ancestor.contains(node))
+    );
+
+    for (const scope of scopes) {
+      // Strip the pending "expand for estimate" styling/listener first - renderMultiLegHint
+      // put it directly on the SAME element attachHints is about to restyle (not tracked by
+      // the delayOverlayAnnotated flag attachHints checks), so it would otherwise leave stale
+      // grey styling and a stale click-to-expand handler behind alongside the real numbers.
+      for (const pending of scope.querySelectorAll(".bahn-delay-overlay__multileg-pending")) {
+        pending.classList.remove(
+          "bahn-delay-overlay__estimated-time--risk-unknown",
+          "bahn-delay-overlay__estimated-time--clickable",
+          "bahn-delay-overlay__multileg-pending"
+        );
+        pending.removeAttribute("title");
+        pending.removeAttribute("aria-label");
+        if (pending.__multiLegPendingHandler) {
+          pending.removeEventListener("click", pending.__multiLegPendingHandler);
+          delete pending.__multiLegPendingHandler;
+        }
+      }
+      attachHints(
+        scope,
+        estimate.hint,
+        estimate.legDelays,
+        estimate.copy,
+        estimate.reimbursementEligible,
+        false,
+        estimate.meta,
+        estimate.legDelaysHigh,
+        estimate.modalInfo,
+        estimate.legCancellation,
+        estimate.legSpike
+      );
+    }
+  }
+
   function isDetailScope(scope) {
     return /\bReiseplan\b|\b\d+\s+Haltestellen\b|\bGl\.\s*\d+\b/.test(normalize(scope.innerText));
   }
@@ -1066,78 +1486,17 @@
     return `${String(hours).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
   }
 
+  // TRANSLATIONS comes from translations.js, loaded as a separate content script before this
+  // one (see manifest.json); in Node (this file's own self-check) there's no such loading
+  // order, so fall back to requiring it directly.
+  const translations = typeof TRANSLATIONS !== "undefined" ? TRANSLATIONS : require("./translations.js");
+
   function getCopy() {
     // The overlay's own UI should match the user's browser language, not bahn.de's page
     // language - bahn.de declares lang="de" even for users with an English browser, which
     // used to force German copy on everyone regardless of their actual preference.
     const language = (navigator.language || document.documentElement.lang || "en").toLowerCase();
-    if (language.startsWith("de")) {
-      return {
-        minute: "Min.",
-        total: "insgesamt",
-        cancellationRisk: "Ausfallrisiko",
-        spikeRisk: "Risiko einer Extremverspätung",
-        averageDelayCaption: (avgDelay) => `Ø Verspätung: ${avgDelay} Min.`,
-        // A p90 prediction IS the delay threshold for the worst 10% of cases, not a
-        // per-trip "10% chance this one is worse" - phrase it as the statistical
-        // definition it actually is, not a probability-of-this-trip framing.
-        modalExplainer: "Die Verspätung im schlimmsten Fall basiert auf den 10 % der Fahrten mit der größten Verspätung. „Durchschnittliche Verspätung“ ist der typische Wert über alle Fahrten.",
-        arrivalWorstCaseSubtitle: (worstTime) => `Ankunft im schlimmsten Fall: ${worstTime}`,
-        arrivalActualSubtitle: (actualTime) => `Ankunft: ${actualTime}`,
-        worstCaseRangeSubtitle: (departureTime, arrivalTime) => `Schlimmster Fall: ${departureTime} → ${arrivalTime}`,
-        plannedArrivalCaption: (plannedTime) => `Geplante Ankunft: ${plannedTime}`,
-        disclaimer: "Schätzung auf Basis historischer Daten, kein offizielles DB-Angebot.",
-        noData: "Keine Daten für diesen Zug/diese Strecke",
-        reimbursementMarker: "25 % Erstattung",
-        reimbursementHint: "Voraussichtlich mindestens 60 Min. Verspätung am Ziel. Bei Einzelfahrkarten können 25 % des Fahrpreises erstattet werden.",
-        priceRiskMarker: (adjustedPrice) => `Risikoausgleich: ${adjustedPrice}`,
-        priceRiskHint: (probabilityPct, adjustedPrice) =>
-          `${probabilityPct} % Risiko für eine Verspätung von 60+ Min. Risikoausgleichspreis (−25 %): ${adjustedPrice}.`,
-        nonDbLeg: "Kein DB-Zug erkannt (z. B. Thalys/Eurostar/TGV) – keine Verspätungsprognose verfügbar.",
-        connectionRiskUnknown: "Anschlussrisiko unbekannt: keine Verspätungsdaten für die vorherige Etappe.",
-        connectionRiskHigh: "Anschluss gefährdet: die erwartete Verspätung übersteigt die Umstiegszeit. Der Anschlusszug wartet vermutlich nicht.",
-        connectionRiskTight: "Knapper Anschluss: die erwartete Verspätung lässt kaum Puffer für den Umstieg.",
-        modalClose: "Schließen",
-        historyLoading: "Lade Verspätungshistorie…",
-        historyUnavailableNonDb: "Kein DB-Zug erkannt – keine Historie verfügbar.",
-        historyUnavailable: "Verspätungshistorie nicht verfügbar",
-        historyCancelled: "ausgefallen",
-        worstDelaysHeading: "Größte Verspätungen der letzten 30 Tage"
-      };
-    }
-
-    return {
-      minute: "min",
-      total: "total",
-      cancellationRisk: "cancellation risk",
-      spikeRisk: "big-delay risk",
-      averageDelayCaption: (avgDelay) => `Ø delay: ${avgDelay} min`,
-      // A p90 prediction IS the delay threshold for the worst 10% of cases, not a
-      // per-trip "10% chance this one is worse" - phrase it as the statistical
-      // definition it actually is, not a probability-of-this-trip framing.
-      modalExplainer: "The worst-case delay is based on the 10% of trips with the biggest delay. \"Average delay\" is the typical value across all trips.",
-      arrivalWorstCaseSubtitle: (worstTime) => `Worst-case arrival: ${worstTime}`,
-      arrivalActualSubtitle: (actualTime) => `Arrival: ${actualTime}`,
-      worstCaseRangeSubtitle: (departureTime, arrivalTime) => `Worst-case: ${departureTime} → ${arrivalTime}`,
-      plannedArrivalCaption: (plannedTime) => `Planned arrival: ${plannedTime}`,
-      disclaimer: "Estimate based on historical data, not an official DB source.",
-      noData: "No data for this train/route",
-      reimbursementMarker: "25% refund",
-      reimbursementHint: "Expected arrival delay of at least 60 minutes. Single tickets may qualify for a 25% fare refund.",
-      priceRiskMarker: (adjustedPrice) => `risk-adjusted: ${adjustedPrice}`,
-      priceRiskHint: (probabilityPct, adjustedPrice) =>
-        `${probabilityPct}% chance of a 60+ min delay. Risk-adjusted price (−25%): ${adjustedPrice}.`,
-      nonDbLeg: "No DB train detected (e.g. Thalys/Eurostar/TGV) – no delay prediction available.",
-      connectionRiskUnknown: "Connection risk unknown: no delay data for the previous leg.",
-      connectionRiskHigh: "Connection at risk: the expected delay exceeds the transfer time. The connecting train likely won't wait.",
-      connectionRiskTight: "Tight connection: the expected delay leaves little buffer for the transfer.",
-      modalClose: "Close",
-      historyLoading: "Loading delay history…",
-      historyUnavailableNonDb: "No DB train detected – no history available.",
-      historyUnavailable: "Delay history unavailable",
-      historyCancelled: "cancelled",
-      worstDelaysHeading: "Worst delays over the last 30 days"
-    };
+    return language.startsWith("de") ? translations.de : translations.en;
   }
 
   function normalize(value) {
