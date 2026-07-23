@@ -13,7 +13,7 @@ spec:
     spec:
       containers:
         - name: model-service
-          image: ghcr.io/yoavschneider/db-model-service:sha-78331e7
+          image: ghcr.io/yoavschneider/db-model-service:sha-785ab08
           resources:
             requests: { memory: 512Mi, cpu: 100m }
             # /data/fetch streams+batches parquet (see model_service/app.py's
