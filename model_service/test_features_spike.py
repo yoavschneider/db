@@ -61,6 +61,28 @@ def main() -> None:
     last_row = result2[(result2["route_key"] == "A") & (result2["event_time"] == "2024-01-07")].iloc[0]
     assert last_row["route_spike_rate_30d"] == 0.4, last_row["route_spike_rate_30d"]
 
+    # Two trains interleaved in time on the same route - the permutation-based realignment
+    # (_inverse_permutation/_assign_rolling in features.py) must attribute each rolling stat
+    # back to the correct original row even when a row's group-sorted position is nowhere
+    # near its position in the original (time-ordered, interleaved) frame. A same-train_number
+    # bug here would leak train B's delays into train A's rolling stats or vice versa.
+    interleaved_rows = [
+        {"event_time": "2024-02-01", "route_key": "A", "train_number": "T1", "station_key": "x", "cancelled": 0, "arrival_delay_min": 10.0},
+        {"event_time": "2024-02-02", "route_key": "A", "train_number": "T2", "station_key": "x", "cancelled": 0, "arrival_delay_min": 200.0},
+        {"event_time": "2024-02-03", "route_key": "A", "train_number": "T1", "station_key": "x", "cancelled": 0, "arrival_delay_min": 20.0},
+        {"event_time": "2024-02-04", "route_key": "A", "train_number": "T2", "station_key": "x", "cancelled": 0, "arrival_delay_min": 300.0},
+        {"event_time": "2024-02-05", "route_key": "A", "train_number": "T1", "station_key": "x", "cancelled": 0, "arrival_delay_min": 0.0},
+    ]
+    frame3 = pd.DataFrame(interleaved_rows)
+    frame3["event_time"] = pd.to_datetime(frame3["event_time"])
+    frame3["route_key"] = frame3["route_key"].astype("category")
+    result3 = add_rolling_history_features(frame3)
+    last_t1 = result3[(result3["train_number"] == "T1") & (result3["event_time"] == "2024-02-05")].iloc[0]
+    assert last_t1["train_delay_max_90d"] == 20.0, last_t1["train_delay_max_90d"]
+    assert last_t1["train_delay_mean_90d"] == 15.0, last_t1["train_delay_mean_90d"]
+    # Route-level (mixing both trains) must still see T2's much bigger delays.
+    assert last_t1["route_delay_max_90d"] == 300.0, last_t1["route_delay_max_90d"]
+
     # evaluate_classification, generalized to take `actual` directly instead of a
     # hardcoded "cancelled" column - a spike label works the same way a cancellation
     # label used to.

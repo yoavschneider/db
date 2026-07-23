@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Callable, Optional
 
+import numpy as np
 import pandas as pd
 import holidays
 from pymongo import MongoClient
@@ -132,7 +133,8 @@ def canonicalize(df: pd.DataFrame) -> pd.DataFrame:
     )
     station_id = frame["station_id"] if "station_id" in frame.columns else frame["station_name"]
     frame["station_key"] = station_id.fillna(frame["station_name"]).fillna("unknown").astype(str).astype("category")
-    frame["stop_sequence"] = pd.to_numeric(frame.get("stop_sequence"), errors="coerce").fillna(0).astype(int)
+    # int16: stop sequences never approach 32k, so this is a 4x shrink over int64.
+    frame["stop_sequence"] = pd.to_numeric(frame.get("stop_sequence"), errors="coerce").fillna(0).astype(np.int16)
 
     return frame.dropna(subset=["event_time"]).sort_values("event_time").reset_index(drop=True)
 
@@ -194,20 +196,22 @@ def add_schedule_features(frame: pd.DataFrame) -> pd.DataFrame:
     day_of_week = event_time.dt.dayofweek
     month = event_time.dt.month
 
-    frame["hour_of_day"] = hour
-    frame["day_of_week"] = day_of_week
-    frame["month"] = month
-    frame["is_weekend"] = day_of_week.isin((5, 6)).astype(int)
+    # int8: hour/day/month/bool flags all fit in 0-255, so this is a straight 8x
+    # shrink over the default int64 dt-accessor dtype at multi-million-row scale.
+    frame["hour_of_day"] = hour.astype(np.int8)
+    frame["day_of_week"] = day_of_week.astype(np.int8)
+    frame["month"] = month.astype(np.int8)
+    frame["is_weekend"] = day_of_week.isin((5, 6)).astype(np.int8)
     frame["hour_bucket"] = hour.map({h: hour_bucket(h) for h in range(24)})
     frame["season"] = month.map({m: season_for_month(m) for m in range(1, 13)})
 
     unique_dates = event_time.dt.date.unique()
     holiday_by_date = {date: int(date in DE_HOLIDAYS) for date in unique_dates}
-    frame["is_public_holiday"] = event_time.dt.date.map(holiday_by_date)
+    frame["is_public_holiday"] = event_time.dt.date.map(holiday_by_date).astype(np.int8)
     return frame
 
 
-def _ordered_row_ids(indexed: pd.DataFrame, col: str) -> pd.Series:
+def _group_order(indexed: pd.DataFrame, col: str) -> np.ndarray:
     """Row ids in the same (group, then original-within-group order) sequence that
     indexed.groupby(col).rolling(...) produces internally.
 
@@ -219,19 +223,35 @@ def _ordered_row_ids(indexed: pd.DataFrame, col: str) -> pd.Series:
     approach here) took minutes-to-hours purely from per-group Python call overhead,
     not from any real computation.
     """
-    return indexed.sort_values(col, kind="stable")["_row_id"]
+    return indexed.sort_values(col, kind="stable")["_row_id"].to_numpy()
 
 
-def _assign_rolling(indexed: pd.DataFrame, roll_result: pd.Series, ordered_ids: pd.Series) -> pd.Series:
-    """Align a groupby().rolling() result back onto indexed's row order.
+def _inverse_permutation(order: np.ndarray) -> np.ndarray:
+    """inverse[j] = the position in `order` holding original row j - i.e. the numpy
+    fancy-index permutation that maps a group-then-order-sequenced array straight back
+    onto original row order.
 
-    event_time (the rolling index) commonly has duplicates (many trains scheduled at
-    the same minute), so a plain label-based reassignment raises "cannot reindex on
-    an axis with duplicate labels". Route the values through the always-unique row id
-    instead of the timestamp.
+    Computed ONCE per group column and reused for every stat (mean/std/max) rolled over
+    that same grouping, in place of the previous approach of rebuilding a pandas Series
+    and calling .reindex() once per stat: reindex has to construct a hash-map Index and
+    do a lookup per row every single time it's called, which at multi-million-row scale
+    dominated both runtime and peak memory once several stats per group were needed
+    (mean/std/max across train, route, and station). A plain numpy permutation array
+    does the identical realignment with none of that - just one O(n) fancy-index take.
     """
-    values = roll_result.reset_index(level=0, drop=True)
-    return pd.Series(values.values, index=ordered_ids.values).reindex(indexed["_row_id"]).values
+    inverse = np.empty(len(order), dtype=np.int64)
+    inverse[order] = np.arange(len(order), dtype=np.int64)
+    return inverse
+
+
+def _assign_rolling(roll_result: pd.Series, inverse: np.ndarray) -> np.ndarray:
+    """Realign a groupby().rolling() result (in group-then-original-order sequence) back
+    onto the original frame's row order via the precomputed `inverse` permutation - see
+    _inverse_permutation. Downcast to float32: delay-derived stats don't need float64
+    precision, and this halves the memory of every rolling column at multi-million-row
+    scale.
+    """
+    return roll_result.to_numpy()[inverse].astype(np.float32, copy=False)
 
 
 def add_rolling_history_features(frame: pd.DataFrame, on_progress: Optional[Callable[[str], None]] = None) -> pd.DataFrame:
@@ -244,22 +264,22 @@ def add_rolling_history_features(frame: pd.DataFrame, on_progress: Optional[Call
     indexed = frame.reset_index(drop=True)
     indexed["_row_id"] = indexed.index
     indexed = indexed.set_index("event_time")
-    # One ordered-row-id lookup per group column, reused across all windows/labels for
-    # that column instead of recomputed per (window, column) pair.
-    ordered_ids_by_col = {col: _ordered_row_ids(indexed, col) for col, _ in _GROUP_SPECS}
+    # One realignment permutation per group column, reused across every stat (mean/std/max)
+    # computed on that grouping instead of rebuilt per (window, column, stat) triple.
+    inverse_by_col = {col: _inverse_permutation(_group_order(indexed, col)) for col, _ in _GROUP_SPECS}
     for label, offset in _WINDOWS:
         for col, prefix in _GROUP_SPECS:
             grouped = indexed.groupby(col)
             roll = grouped["arrival_delay_min"].rolling(offset, min_periods=1, closed="left")
-            indexed[f"{prefix}_delay_mean_{label}"] = _assign_rolling(indexed, roll.mean(), ordered_ids_by_col[col])
+            indexed[f"{prefix}_delay_mean_{label}"] = _assign_rolling(roll.mean(), inverse_by_col[col])
             if label == "30d":
-                indexed[f"{prefix}_delay_std_{label}"] = _assign_rolling(indexed, roll.std(), ordered_ids_by_col[col])
+                indexed[f"{prefix}_delay_std_{label}"] = _assign_rolling(roll.std(), inverse_by_col[col])
             if label in ("30d", "90d"):
-                indexed[f"{prefix}_delay_max_{label}"] = _assign_rolling(indexed, roll.max(), ordered_ids_by_col[col])
+                indexed[f"{prefix}_delay_max_{label}"] = _assign_rolling(roll.max(), inverse_by_col[col])
         report(f"rolling history features: {label} window done")
     cancel_grouped = indexed.groupby("route_key")
     cancel_roll = cancel_grouped["cancelled"].rolling("30D", min_periods=1, closed="left")
-    indexed["route_cancel_rate_30d"] = _assign_rolling(indexed, cancel_roll.mean(), ordered_ids_by_col["route_key"])
+    indexed["route_cancel_rate_30d"] = _assign_rolling(cancel_roll.mean(), inverse_by_col["route_key"])
 
     # How often this route spikes, not just whether it ever has - a route that blows past
     # SPIKE_THRESHOLD_MIN once a quarter and one that does it weekly share a similar rolling
@@ -271,7 +291,7 @@ def add_rolling_history_features(frame: pd.DataFrame, on_progress: Optional[Call
     spike_grouped = indexed.groupby("route_key")
     for label in ("30d", "90d"):
         spike_roll = spike_grouped["_is_spike"].rolling(windows_by_label[label], min_periods=1, closed="left")
-        indexed[f"route_spike_rate_{label}"] = _assign_rolling(indexed, spike_roll.mean(), ordered_ids_by_col["route_key"])
+        indexed[f"route_spike_rate_{label}"] = _assign_rolling(spike_roll.mean(), inverse_by_col["route_key"])
 
     return indexed.reset_index().drop(columns=["_row_id", "_is_spike"])
 

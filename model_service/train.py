@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import lightgbm as lgb
+import numpy as np
 import pandas as pd
 
 from model_service.features import (
@@ -29,7 +30,7 @@ def build_category_maps(table: pd.DataFrame) -> dict[str, dict[str, int]]:
 
 
 def encode_categoricals(frame: pd.DataFrame, category_maps: dict[str, dict[str, int]]) -> pd.DataFrame:
-    encoded = frame.copy()
+    encoded = frame[FEATURE_COLUMNS].copy()
     for col, mapping in category_maps.items():
         unknown_code = len(mapping)
         encoded[col] = encoded[col].astype(str).map(mapping).fillna(unknown_code).astype(int)
@@ -37,7 +38,11 @@ def encode_categoricals(frame: pd.DataFrame, category_maps: dict[str, dict[str, 
 
 
 def matrix_for(frame: pd.DataFrame, category_maps: dict[str, dict[str, int]]) -> pd.DataFrame:
-    return encode_categoricals(frame, category_maps)[FEATURE_COLUMNS].astype(float)
+    # float32: at 55M rows x ~24 columns, float64 (the previous dtype) means two full
+    # matrices (delay_x + the cancel-model matrix) alive at once cost ~35GB - the OOM
+    # observed mid-run on "training cancellation model". LightGBM doesn't need float64
+    # precision for these features, so this halves that peak.
+    return encode_categoricals(frame, category_maps).astype(np.float32)
 
 
 def chronological_split(frame: pd.DataFrame, valid_fraction: float = 0.2) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -75,10 +80,13 @@ def train_models(
     raw = load_history_raw(mongo_uri, mongo_database)
     report(10, f"loaded {len(raw)} rows; canonicalizing")
     canon = canonicalize(raw)
+    del raw  # each stage below builds a full new multi-million-row copy; drop the prior one immediately
     report(15, "computing rolling history features (train/route/station delay stats)")
     rolled = add_rolling_history_features(canon, on_progress=lambda message: report(15, message))
+    del canon
     report(22, "computing schedule features")
     table = add_schedule_features(rolled)
+    del rolled
     report(25, "building category maps")
     category_maps = build_category_maps(table)
     train_frame, valid_frame = chronological_split(table)
