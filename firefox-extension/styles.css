@@ -1,3 +1,38 @@
+.bahn-delay-overlay__transfer-highlight {
+  /* inline-flex row (bang beside the times), not just "display: block" somewhere - this
+     wrapper is OURS, so it's the one guaranteed to lay its own children out this way
+     regardless of whatever layout mode (flex/grid/block) bahn.de's own ancestor uses.
+     No background here - the whole row (see --transfer-row-highlight) carries the yellow
+     now, so this wrapper doesn't need (and would only double up) its own. */
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.bahn-delay-overlay__transfer-row-highlight {
+  background: #fff3b0 !important;
+  border-radius: 0.25rem;
+}
+
+.bahn-delay-overlay__transfer-row-highlight--red {
+  background: #f8c9c9 !important;
+  border-radius: 0.25rem;
+}
+
+.bahn-delay-overlay__transfer-times {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.05rem;
+}
+
+.bahn-delay-overlay__transfer-bang {
+  color: #c62828;
+  font-weight: 800;
+  font-size: 1.3rem;
+  line-height: 1;
+}
+
 .bahn-delay-overlay__time-hint {
   position: relative;
   display: inline;
@@ -22,15 +57,16 @@
   color: #6b7280;
 }
 
-.bahn-delay-overlay__time-hint--risk-tight {
-  color: #a46100;
-}
-
 .bahn-delay-overlay__time-hint--clickable,
 .bahn-delay-overlay__estimated-time--clickable {
   cursor: pointer;
   text-decoration: underline dotted currentColor;
   text-underline-offset: 0.14em;
+}
+
+.bahn-delay-overlay__estimated-time--block {
+  display: block;
+  white-space: nowrap;
 }
 
 .bahn-delay-overlay__modal-backdrop {
@@ -53,6 +89,10 @@
   background: #fff;
   color: #1f2937;
   box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.3);
+}
+
+.bahn-delay-overlay__modal--risk {
+  border: 2px solid #c62828;
 }
 
 .bahn-delay-overlay__modal-close {
@@ -121,6 +161,10 @@
   font-size: 1.05rem;
 }
 
+.bahn-delay-overlay__modal-subtitle--risk {
+  margin-top: 0.2rem;
+}
+
 .bahn-delay-overlay__modal-subtitle {
   margin: 0;
   color: #c62828;
@@ -139,6 +183,35 @@
 .bahn-delay-overlay__modal-times--prediction {
   background: #e0e7ff;
   color: #312e81;
+}
+
+.bahn-delay-overlay__modal-subheading {
+  margin: 0 0 0.3rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.bahn-delay-overlay__modal-connections {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.bahn-delay-overlay__modal-connections li {
+  padding: 0.15rem 0;
+}
+
+.bahn-delay-overlay__station-unreachable {
+  color: #c62828;
+  text-decoration: line-through;
+  text-decoration-thickness: 0.1em;
+}
+
+.bahn-delay-overlay__modal-connections-item--unreachable {
+  color: #c62828;
+  text-decoration: line-through;
+  text-decoration-thickness: 0.1em;
 }
 
 .bahn-delay-overlay__modal-disclaimer {
@@ -174,6 +247,10 @@
 
 .bahn-delay-overlay__estimated-time--delayed {
   color: #c62828;
+}
+
+.bahn-delay-overlay__estimated-time--risk-unknown {
+  color: #6b7280;
 }
 
 .bahn-delay-overlay__original-time {

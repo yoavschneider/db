@@ -91,9 +91,14 @@ func (s *Service) Estimate(req model.EstimateRequest) (model.EstimateResponse, e
 	return toEstimateResponse(req.TrainNumber, parsed), nil
 }
 
+// missedConnectionMinutes is the buffer at or below which a connection is treated as missed
+// ("high" risk) rather than merely tight - close enough to the predicted delay that the rest
+// of the trip is off-script in the worst case, not just running late.
+const missedConnectionMinutes = 5
+
 // tightConnectionMinutes is the buffer below which a connection is "tight" rather than clearly
 // fine - not itself at risk of being missed, but close enough to call out.
-const tightConnectionMinutes = 10
+const tightConnectionMinutes = 15
 
 // EstimateItinerary predicts each DB leg of a multi-leg journey independently, then flags any
 // transfer whose scheduled buffer may not absorb the preceding leg's predicted delay. Legs with
@@ -148,7 +153,7 @@ func connectionRisk(legIndex, transferMinutes int, leg model.ItineraryLegResult)
 
 	buffer := transferMinutes - *delayHigh
 	switch {
-	case buffer <= 0:
+	case buffer <= missedConnectionMinutes:
 		risk.Risk = "high"
 	case buffer <= tightConnectionMinutes:
 		risk.Risk = "tight"

@@ -427,11 +427,12 @@
     // patchwork that changes depending on exactly which time they happened to click.
     const tripLeg = { trainNumber: lastLeg.trainNumber, from: firstLeg.from, to: lastLeg.to };
     const tripModalInfo = buildModalInfo(lastLeg, lastLegInfo, copy);
-    tripModalInfo.legs = buildTripBreakdown(legEntries);
-    // A transfer with 10 min of buffer or less (see tightConnectionMinutes server-side) is
+    tripModalInfo.legs = buildTripBreakdown(legEntries, copy);
+    // A transfer with 5 min of buffer or less (see missedConnectionMinutes server-side) is
     // risky enough that the trip's worst case isn't just "later arrival" - it's "you don't
     // make a later connection at all", called out by name wherever it happens in the trip.
-    const riskyIndex = legEntries.findIndex(({ connection }) => connection && (connection.risk === "high" || connection.risk === "tight"));
+    // "tight" (6-15 min) is still worth a warning, but isn't treated as a miss.
+    const riskyIndex = legEntries.findIndex(({ connection }) => connection && connection.risk === "high");
     if (riskyIndex !== -1) {
       tripModalInfo.missedConnectionStation = legEntries[riskyIndex].leg.to;
     }
@@ -450,7 +451,7 @@
       const remainingBuffer = connection && typeof worstCaseDelay === "number"
         ? connection.transferMinutes - worstCaseDelay
         : null;
-      applyConnectionRiskMarker(leg.transferTimeTarget, riskInfo, remainingBuffer, tripLeg, copy, tripModalInfo);
+      applyConnectionRiskMarker(leg.transferTimeTarget, riskInfo, remainingBuffer, tripLeg, copy, tripModalInfo, connection && connection.risk === "high");
 
       // The collapsed summary row (a separate DOM element for the same train) fetches this
       // same leg's train independently elsewhere on the page (a genuinely different, unrelated
@@ -467,10 +468,11 @@
     // estimate) so this crossed-out version wins instead of being overwritten by it - just
     // adding a CSS class to bahn.de's own elements didn't reliably override its own styling.
     if (riskyIndex !== -1) {
+      const missedHint = copy.missedConnectionSubtitle(tripModalInfo.missedConnectionStation);
       for (let i = riskyIndex + 1; i < legEntries.length; i++) {
         const { leg } = legEntries[i];
         for (const target of [leg.fromNameTarget, leg.toNameTarget, leg.departureTimeTarget, leg.arrivalTimeTarget]) {
-          markUnreachable(target);
+          markUnreachable(target, missedHint);
         }
       }
     }
@@ -579,11 +581,6 @@
     return { markerClass, label, hint };
   }
 
-  // A remaining buffer this small isn't just "risky", it reads as "you probably won't make
-  // it" - a big "!" and dedicated wording for that, on top of the red color already used for
-  // "tight" in general.
-  const LIKELY_MISS_BUFFER_MINUTES = 5;
-
   // Puts the risk marker directly on the "14 min Umstieg" transfer line itself, not just
   // folded into the arrival time's hover text (see caller) - a rider scanning for whether
   // their transfer is safe is looking at this line, not the arrival clock.
@@ -598,13 +595,17 @@
   // class to bahn.de's own element - a plain classList.add on their native markup didn't
   // reliably override their own styling, the same reason every other visual override in this
   // file (see renderDetailTime) replaces content instead of decorating what's already there.
-  function markUnreachable(target) {
+  function markUnreachable(target, hint) {
     if (!target) {
       return;
     }
     const span = document.createElement("span");
     span.className = "bahn-delay-overlay__station-unreachable";
     span.textContent = target.textContent;
+    if (hint) {
+      span.title = hint;
+      span.setAttribute("aria-label", hint);
+    }
     target.replaceChildren(span);
   }
 
@@ -613,7 +614,7 @@
   // missed connection, everything after it is off-script in the worst case: the exact times on
   // those later legs wouldn't mean anything, so they're collapsed into a single station chain
   // instead of pretending to predict them individually.
-  function buildTripBreakdown(legEntries) {
+  function buildTripBreakdown(legEntries, copy) {
     const rows = [];
     for (let i = 0; i < legEntries.length; i++) {
       const { leg, info, connection, riskInfo } = legEntries[i];
@@ -642,15 +643,19 @@
         statusSuffix: riskInfo ? riskStatusSuffix(riskInfo) : (typeof worstCaseRemaining === "number" ? "on-time" : "risk-unknown")
       });
 
-      if (connection.risk === "high" || connection.risk === "tight") {
-        rows.push({ type: "remaining-chain", chain: [leg.to, ...legEntries.slice(i + 1).map((entry) => entry.leg.to)] });
+      if (connection.risk === "high") {
+        rows.push({
+          type: "remaining-chain",
+          chain: [leg.to, ...legEntries.slice(i + 1).map((entry) => entry.leg.to)],
+          hint: copy.missedConnectionSubtitle(leg.to)
+        });
         break;
       }
     }
     return rows;
   }
 
-  function applyConnectionRiskMarker(transferTarget, riskInfo, remainingBufferMinutes, leg, copy, modalInfo) {
+  function applyConnectionRiskMarker(transferTarget, riskInfo, remainingBufferMinutes, leg, copy, modalInfo, likelyMiss) {
     if (!transferTarget || !riskInfo) {
       return;
     }
@@ -661,7 +666,6 @@
     // risk label only for "unknown" (no worst-case delay to subtract).
     if (typeof remainingBufferMinutes === "number") {
       const displayRemaining = Math.max(0, remainingBufferMinutes);
-      const likelyMiss = remainingBufferMinutes < LIKELY_MISS_BUFFER_MINUTES;
       const hint = likelyMiss ? copy.connectionLikelyMiss : riskInfo.hint;
 
       const original = document.createElement("span");
@@ -706,8 +710,8 @@
       // (non-!important) color, so ours - later in the cascade and marked !important as
       // insurance - wins where a plain class alone didn't visibly show through earlier.
       if (riskStatusSuffix(riskInfo) === "delayed") {
-        // Red for the worse half of that range (< 5 min - likely to miss), yellow for the
-        // rest (5-10 min - tight but not necessarily lost).
+        // Red for a likely miss (buffer <= 5 min, see missedConnectionMinutes server-side),
+        // yellow for tight-but-not-lost (6-15 min).
         row.classList.add(likelyMiss
           ? "bahn-delay-overlay__transfer-row-highlight--red"
           : "bahn-delay-overlay__transfer-row-highlight");
@@ -973,6 +977,9 @@
         } else if (row.type === "remaining-chain") {
           item.className = "bahn-delay-overlay__modal-connections-item--unreachable";
           item.textContent = `${row.chain.join(" → ")} (${copy.remainingLegs})`;
+          if (row.hint) {
+            item.title = row.hint;
+          }
         }
         list.append(item);
       }

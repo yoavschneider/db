@@ -20,6 +20,10 @@ func TestConnectionRisk(t *testing.T) {
 		{"tight buffer", 53, intPtr(45), "tight"},
 		{"delay eats buffer", 53, intPtr(60), "high"},
 		{"delay exactly equals buffer", 53, intPtr(53), "high"},
+		{"buffer of 5 is still high", 20, intPtr(15), "high"},
+		{"buffer of 6 is tight", 20, intPtr(14), "tight"},
+		{"buffer of 15 is still tight", 20, intPtr(5), "tight"},
+		{"buffer of 16 is ok", 20, intPtr(4), "ok"},
 	}
 
 	for _, tc := range cases {
