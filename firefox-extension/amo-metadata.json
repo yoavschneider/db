@@ -2,7 +2,7 @@
   "summary": {
     "en-US": "Annotates bahn.de train search results with estimated delays. Delay data source: Deutsche Bahn AG, licensed under CC BY 4.0."
   },
-  "categories": ["other"],
+  "categories": ["alerts-updates"],
   "version": {
     "license": "MPL-2.0"
   }
