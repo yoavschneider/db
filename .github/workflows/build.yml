@@ -19,29 +19,55 @@ jobs:
           - image: backend
             context: ./backend
             dockerfile: ./backend/Dockerfile
+            paths: backend/
           - image: model-service
             context: .
             dockerfile: ./model_service/Dockerfile
+            paths: "model_service/ scripts/ requirements-model-service.txt"
           - image: db-timetables-poller
             context: ./services/db-timetables-poller
             dockerfile: ./services/db-timetables-poller/Dockerfile
+            paths: services/db-timetables-poller/
           - image: landing-page
             context: .
             dockerfile: ./landing-page/Dockerfile
+            paths: "landing-page/ data/"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # ponytail: diff against the pre-push SHA (not HEAD^ - see the same
+      # note on publish-firefox below) restricted to each image's own inputs,
+      # so a push touching only e.g. firefox-extension/ doesn't rebuild and
+      # redeploy all four images and kill whatever long-running job (a data
+      # fetch, a poller cycle) happens to be mid-flight in the untouched ones.
+      - name: Check for changes
+        id: changed
+        run: |
+          before="${{ github.event.before }}"
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$before" HEAD -- ${{ matrix.paths }}; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: docker/login-action@v3
+        if: steps.changed.outputs.changed == 'true'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set Short SHA
+        if: steps.changed.outputs.changed == 'true'
         id: sha
         run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/build-push-action@v6
+        if: steps.changed.outputs.changed == 'true'
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -54,6 +80,7 @@ jobs:
       # Always was never enough on its own — point the manifest at this
       # build's immutable tag so Flux has something to react to.
       - name: Bump Deployment Image Tag
+        if: steps.changed.outputs.changed == 'true'
         run: |
           sed -i "s#image: ${{ env.REGISTRY }}/${{ github.repository_owner }}/db-${{ matrix.image }}:.*#image: ${{ env.REGISTRY }}/${{ github.repository_owner }}/db-${{ matrix.image }}:sha-${{ steps.sha.outputs.short }}#" k8s/${{ matrix.image }}.yaml
           git config user.name "github-actions[bot]"
