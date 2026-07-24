@@ -40,23 +40,6 @@
       </div>
     </section>
 
-    <section class="gallery" aria-label="Screenshots">
-      <div class="section-inner">
-        <div class="carousel">
-          <button class="carousel-btn carousel-btn--prev" type="button" aria-label="Previous screenshot">&#10094;</button>
-          <div class="carousel-track">
-            <img src="screenshots/screenshot-1.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" />
-            <img src="screenshots/screenshot-2.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" />
-            <img src="screenshots/screenshot-3.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" />
-            <img src="screenshots/screenshot-4.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" />
-            <img src="screenshots/screenshot-5.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" />
-            <img src="screenshots/screenshot-6.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" />
-          </div>
-          <button class="carousel-btn carousel-btn--next" type="button" aria-label="Next screenshot">&#10095;</button>
-        </div>
-      </div>
-    </section>
-
     <footer class="landing-footer">
       <div class="section-inner landing-footer__inner">
         <nav class="legal-links">
@@ -76,15 +59,5 @@
     </footer>
 
     <script type="module" src="notable-events.js"></script>
-    <script>
-      const track = document.querySelector(".carousel-track");
-      const step = () => track.clientWidth;
-      document.querySelector(".carousel-btn--prev").addEventListener("click", () => {
-        track.scrollBy({ left: -step(), behavior: "smooth" });
-      });
-      document.querySelector(".carousel-btn--next").addEventListener("click", () => {
-        track.scrollBy({ left: step(), behavior: "smooth" });
-      });
-    </script>
   </body>
 </html>
