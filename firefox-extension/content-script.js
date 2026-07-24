@@ -266,6 +266,16 @@
       return null;
     }
 
+    // A leg run by a non-DB operator (Nightjet "NJ", EuroNight "EN", TGV, ...) never matches
+    // trainNumbersIn's DB-only prefix list, so counting recognized train numbers alone
+    // undercounts legs and can misclassify a real multi-leg itinerary as single-leg - sending
+    // it down the wrong (single-train) estimate pipeline instead of the shared trip-wide modal
+    // every other leg uses (see isMultiLeg below). bahn.de's own transfer-count wording
+    // ("2 Umstiege" / "2 Transfers") is a locale-independent-enough signal that doesn't depend
+    // on recognizing every operator's chip format.
+    const transferCountMatch = text.match(/\b(\d+)\s*(?:Umstiege?|Transfers?)\b/i);
+    const hasTransfer = Boolean(transferCountMatch && Number(transferCountMatch[1]) > 0);
+
     // bahn.de labels these lines explicitly ("Von: Berlin Hbf" / "Nach: Lyon Part Dieu" in
     // German, "From: Berlin Hbf" / "To: Lyon Part Dieu" in English), which is far more
     // reliable than guessing from arbitrary lines - the fallback below has repeatedly
@@ -294,7 +304,7 @@
       // interim stations/times where legs actually split, so there's no real route to predict
       // on here (see isMultiLeg below - those cards get a "expand for estimate" hint instead).
       trainNumber: trainNumbers[0],
-      isMultiLeg: trainNumbers.length > 1,
+      isMultiLeg: trainNumbers.length > 1 || hasTransfer,
       itineraryKey: itineraryKeyFromTrainNumbers(trainNumbers),
       departure,
       destination,

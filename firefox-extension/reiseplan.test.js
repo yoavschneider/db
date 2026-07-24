@@ -164,6 +164,31 @@ assert.strictEqual(isDurationLine("4 hours 4 minutes"), true);
   assert.strictEqual(journey.destination, "Wien Hbf");
 }
 
+// Regression: a Kiel Hbf -> Wien Hbf itinerary with a Nightjet ("NJ 493") second leg. Only the
+// first leg's "RE" number matches trainNumbersIn's DB-only prefix list, so trainNumbers.length
+// was 1 and isMultiLeg came out false - the collapsed summary row then went down the single-train
+// estimate pipeline (a bare "Worst-case" gauge, no "Legs" breakdown) instead of the shared
+// trip-wide modal the expanded Reiseplan panel uses, so clicking the row showed a DIFFERENT modal
+// than clicking a stop inside the expanded panel for the exact same trip. The row's own "2
+// Transfers" wording is present regardless of which operators are involved, so it's used as a
+// fallback multi-leg signal.
+{
+  const card = {
+    innerText: [
+      "18:42",
+      "From: Kiel Hbf",
+      "RE 21",
+      "14h 55min",
+      "2 Transfers",
+      "NJ 493",
+      "To: Wien Hbf",
+      "09:53"
+    ].join("\n")
+  };
+  const journey = parseJourney(card);
+  assert.strictEqual(journey.isMultiLeg, true);
+}
+
 {
   const copy = { minute: "min", historyCancelled: "cancelled" };
   assert.strictEqual(
