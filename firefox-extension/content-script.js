@@ -266,12 +266,13 @@
       return null;
     }
 
-    // bahn.de labels these lines explicitly ("Von: Berlin Hbf" / "Nach: Lyon Part Dieu"),
-    // which is far more reliable than guessing from arbitrary lines - the fallback below
-    // has repeatedly picked up duration text, prices, and section headings as fake
-    // "station names" since none of those are reliably distinguishable by shape alone.
-    const vonMatch = rawText.match(/^\s*Von:\s*(.+)$/im);
-    const nachMatch = rawText.match(/^\s*Nach:\s*(.+)$/im);
+    // bahn.de labels these lines explicitly ("Von: Berlin Hbf" / "Nach: Lyon Part Dieu" in
+    // German, "From: Berlin Hbf" / "To: Lyon Part Dieu" in English), which is far more
+    // reliable than guessing from arbitrary lines - the fallback below has repeatedly
+    // picked up duration text, prices, and section headings as fake "station names" since
+    // none of those are reliably distinguishable by shape alone.
+    const vonMatch = rawText.match(/^\s*(?:Von|From):\s*(.+)$/im);
+    const nachMatch = rawText.match(/^\s*(?:Nach|To):\s*(.+)$/im);
 
     const stationCandidates = rawText
       .split("\n")

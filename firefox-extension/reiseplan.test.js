@@ -142,6 +142,28 @@ assert.strictEqual(isDurationLine("4 hours 4 minutes"), true);
   assert.strictEqual(journey.destination, "Paris Est");
 }
 
+// Regression (BUG.png): on English-locale bahn.de the explicit labels are "From:"/"To:", not
+// "Von:"/"Nach:" - the regex only matched the German labels, so vonMatch/nachMatch were null
+// and it fell back to the station-candidate list. There, "14h 55min2 Transfers" and "Mode of
+// transport" - two summary-row lines bahn.de renders adjacently with no newline between them -
+// got mistaken for the departure/destination, producing a modal titled
+// "14h 55min2 Transfers → Mode of transport" instead of the real station names.
+{
+  const card = {
+    innerText: [
+      "18:42",
+      "From: Kiel Hbf",
+      "ICE 502",
+      "14h 55min2 Transfers → Mode of transport",
+      "To: Wien Hbf",
+      "09:53"
+    ].join("\n")
+  };
+  const journey = parseJourney(card);
+  assert.strictEqual(journey.departure, "Kiel Hbf");
+  assert.strictEqual(journey.destination, "Wien Hbf");
+}
+
 {
   const copy = { minute: "min", historyCancelled: "cancelled" };
   assert.strictEqual(
