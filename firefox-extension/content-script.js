@@ -383,12 +383,17 @@
   // The chip's shadow text is "ICE 556nach Köln Hbf" (no separating space) or just "TGV 9810"
   // for the final leg - only the leading "<Type> <number>" token is the train number. Non-DB
   // operators (Thalys/Eurostar/TGV/...) don't match a DB type prefix and come back null.
+  // On int.bahn.de, a regional leg's chip instead reads "RE7 (11178)to Flensburg" - "RE7" is
+  // just the customer-facing line brand, the parenthesised number is DB's actual train number
+  // (the one the backend's own IRIS-derived data is keyed by, see db-timetables-poller's
+  // train_number field) - using the line brand there finds no matching train and silently
+  // drops that leg's estimate.
   function dbTrainNumberFromChipText(text) {
-    const match = (text || "").match(/^([A-Za-z]+)\s?(\d{1,5})/);
+    const match = (text || "").match(/^([A-Za-z]+)\s?(\d{1,5})\s*(?:\((\d{1,6})\))?/);
     if (!match || !/^(ICE|IC|EC|RE|RB|S)$/i.test(match[1])) {
       return null;
     }
-    return `${match[1]} ${match[2]}`;
+    return `${match[1]} ${match[3] || match[2]}`;
   }
 
   // All prediction and connection-risk logic lives in the backend (POST /api/v1/estimate-itinerary);

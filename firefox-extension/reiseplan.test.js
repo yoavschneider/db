@@ -76,6 +76,13 @@ assert.strictEqual(dbTrainNumberFromChipText("TGV 9810"), null);
 assert.strictEqual(dbTrainNumberFromChipText("IC 844nach Bruxelles Midi"), "IC 844");
 assert.strictEqual(dbTrainNumberFromChipText(null), null);
 
+// Regression: int.bahn.de's regional-leg chip text is "RE7 (11178)to Flensburg" - "RE7" is
+// just the line brand, "11178" is DB's actual train number (what the backend's data is keyed
+// by). Extracting "RE 7" instead found no matching train and silently dropped the leg's
+// estimate - the modal showed nothing for that leg with no error anywhere.
+assert.strictEqual(dbTrainNumberFromChipText("RE7 (11178)to Flensburg"), "RE 11178");
+assert.strictEqual(dbTrainNumberFromChipText("S3to Pinneberg"), "S 3");
+
 // Regression: "4h 4min" and spelled-out "4 Stunden 4 Minuten" both used to slip past the
 // duration filter (only bare "4min"/"4h" matched) and get picked up as a fake station name,
 // showing up as the parseJourney-derived modal title instead of the real departure/destination.
