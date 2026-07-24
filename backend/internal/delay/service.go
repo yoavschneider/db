@@ -134,7 +134,19 @@ func (s *Service) EstimateItinerary(req model.ItineraryRequest) model.ItineraryR
 		if leg.TransferMinutes == nil {
 			continue
 		}
-		connections = append(connections, connectionRisk(i, *leg.TransferMinutes, legResults[i]))
+		// A walking transfer between two trains (no train number of its own) isn't a leg
+		// with its own delay to miss it by - judge it exactly like any other change, by the
+		// real leg you're actually arriving on just before it, not this one's (nonexistent) own.
+		delaySource := legResults[i]
+		if leg.TrainNumber == "" {
+			for j := i - 1; j >= 0; j-- {
+				if req.Legs[j].TrainNumber != "" {
+					delaySource = legResults[j]
+					break
+				}
+			}
+		}
+		connections = append(connections, connectionRisk(i, *leg.TransferMinutes, delaySource))
 	}
 
 	return model.ItineraryResponse{Legs: legResults, Connections: connections}
