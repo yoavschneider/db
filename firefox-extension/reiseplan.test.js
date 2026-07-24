@@ -86,6 +86,13 @@ assert.strictEqual(isDurationLine("53 Minuten"), true);
 assert.strictEqual(isDurationLine("Berlin Hbf"), false);
 assert.strictEqual(isDurationLine("Köln Hbf"), false);
 
+// Regression: on English-locale bahn.de, "Duration" (header) / "37 minutes" (value) render
+// as two separate lines with no German "min"/"Stunden" wording - both used to slip past the
+// filter and get picked up as a fake departure/destination, showing "Duration → 37 minutes"
+// as the modal title instead of the real station names.
+assert.strictEqual(isDurationLine("37 minutes"), true);
+assert.strictEqual(isDurationLine("4 hours 4 minutes"), true);
+
 // Regression: the generic "any non-time, non-duration line with a letter" fallback has
 // repeatedly picked up noise (durations, prices, section headings) as fake station names.
 // bahn.de's own explicit "Von: X" / "Nach: Y" labels are unambiguous - prefer those.
@@ -106,6 +113,26 @@ assert.strictEqual(isDurationLine("Köln Hbf"), false);
   const journey = parseJourney(card);
   assert.strictEqual(journey.departure, "Berlin Hbf");
   assert.strictEqual(journey.destination, "München Hbf");
+}
+
+// Regression: same as above but with the English-locale duration label bahn.de renders as a
+// standalone "Duration" header line with no Von:/Nach: labels present, falling back to the
+// station-candidate list where "Duration" / "37 minutes" used to be mistaken for stations.
+{
+  const card = {
+    innerText: [
+      "ICE 123 11:01",
+      "Frankfurt(Main)Hbf",
+      "37min",
+      "Duration",
+      "37 minutes",
+      "Paris Est",
+      "11:54"
+    ].join("\n")
+  };
+  const journey = parseJourney(card);
+  assert.strictEqual(journey.departure, "Frankfurt(Main)Hbf");
+  assert.strictEqual(journey.destination, "Paris Est");
 }
 
 {

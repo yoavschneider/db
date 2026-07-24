@@ -281,6 +281,7 @@
         !/\d{1,2}:\d{2}/.test(value) &&
         !isDurationLine(value) &&
         !/^dauer\b/i.test(value) &&
+        !/^duration\b/i.test(value) &&
         /[a-zA-ZÀ-ÿ]/.test(value)
       );
 
@@ -1559,14 +1560,17 @@
   }
 
   // Matches bahn.de's duration lines in both the abbreviated ("5min", "5h 5min") and
-  // spelled-out German ("4 Stunden 4 Minuten") forms bahn.de renders depending on
-  // context - a line that's ONLY a duration is never a station name.
+  // spelled-out German ("4 Stunden 4 Minuten") and English ("4 hours 4 minutes") forms
+  // bahn.de renders depending on context and locale - a line that's ONLY a duration is
+  // never a station name.
   function isDurationLine(value) {
     return (
       /^(?:\d+\s*h\s*)?\d+\s*min$/i.test(value) ||
       /^\d+\s*h$/i.test(value) ||
       /^\d+\s*stunden?\s*(?:\d+\s*minuten?)?$/i.test(value) ||
-      /^\d+\s*minuten?$/i.test(value)
+      /^\d+\s*minuten?$/i.test(value) ||
+      /^\d+\s*hours?\s*(?:\d+\s*minutes?)?$/i.test(value) ||
+      /^\d+\s*minutes?$/i.test(value)
     );
   }
 
