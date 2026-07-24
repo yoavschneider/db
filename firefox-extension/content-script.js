@@ -421,6 +421,16 @@
       const riskInfo = connection ? connectionRiskInfo(connection, copy) : null;
       return { leg, info, connection, riskInfo };
     });
+    // A walking transfer (see legsFromAbschnittData) has no train of its own to be late -
+    // its own worst-case/remaining-buffer numbers below should reflect the REAL leg you're
+    // actually arriving on just before it, exactly like any other change (matches the same
+    // fix server-side for its qualitative risk, see connectionRisk's delaySource).
+    for (let i = 1; i < legEntries.length; i++) {
+      const { leg } = legEntries[i];
+      if (!leg.from && !leg.to) {
+        legEntries[i].info = legEntries[i - 1].info;
+      }
+    }
 
     const lastEntry = legEntries[legEntries.length - 1];
     const firstLeg = legs[0];
@@ -1559,7 +1569,9 @@
     // language - bahn.de declares lang="de" even for users with an English browser, which
     // used to force German copy on everyone regardless of their actual preference.
     const language = (navigator.language || document.documentElement.lang || "en").toLowerCase();
-    return language.startsWith("de") ? translations.de : translations.en;
+    const supported = ["de", "cs", "da", "es", "fr", "it", "nl", "pl"];
+    const match = supported.find((code) => language.startsWith(code));
+    return translations[match || "en"];
   }
 
   function normalize(value) {
