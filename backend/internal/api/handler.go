@@ -94,8 +94,12 @@ func validateItinerary(req model.ItineraryRequest) error {
 		return errors.New("at least one leg is required")
 	}
 	for _, leg := range req.Legs {
-		if leg.From == "" || leg.To == "" {
-			return errors.New("every leg must include from and to")
+		// A walking transfer between two trains has no train number and no station
+		// names of its own (see EstimateItinerary, which already skips it gracefully) -
+		// rejecting the WHOLE itinerary over that one non-DB leg meant any itinerary
+		// with a walking connection never got an estimate for its real legs either.
+		if leg.TrainNumber != "" && (leg.From == "" || leg.To == "") {
+			return errors.New("every DB leg must include from and to")
 		}
 	}
 	return nil
