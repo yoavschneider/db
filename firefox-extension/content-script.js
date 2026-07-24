@@ -440,7 +440,14 @@
     // "tight" (6-15 min) is still worth a warning, but isn't treated as a miss.
     const riskyIndex = legEntries.findIndex(({ connection }) => connection && connection.risk === "high");
     if (riskyIndex !== -1) {
-      tripModalInfo.missedConnectionStation = legEntries[riskyIndex].leg.to;
+      // A walking transfer (see buildTripBreakdown) has no station of its own - fall back to
+      // the nearest preceding real leg's arrival, or the missed-connection line reads "at ?".
+      for (let i = riskyIndex; i >= 0; i--) {
+        if (legEntries[i].leg.to) {
+          tripModalInfo.missedConnectionStation = legEntries[i].leg.to;
+          break;
+        }
+      }
     }
 
     legEntries.forEach(({ leg, info, connection, riskInfo }) => {
@@ -622,25 +629,37 @@
   // instead of pretending to predict them individually.
   function buildTripBreakdown(legEntries, copy) {
     const rows = [];
+    // A walking transfer between two trains (see legsFromAbschnittData) is its own
+    // abschnitt block with no station names or train number of its own - it's a change,
+    // not a leg to ride, so it gets no "leg" row of its own (which would otherwise show
+    // as a nonsensical "? → ?: ? → ?"). Its change/connection row still shows, labeled
+    // with the nearest real leg's station since it has none of its own.
+    let lastKnownStation = null;
     for (let i = 0; i < legEntries.length; i++) {
       const { leg, info, connection, riskInfo } = legEntries[i];
-      const hasInline = Boolean(info) && info.kind === "inline";
-      const arrivalWorstCase = hasInline && typeof info.worstCase === "number"
-        ? formatEstimatedTime(leg.arrivalTime, info.worstCase)
-        : leg.arrivalTime;
-      rows.push({ type: "leg", from: leg.from, to: leg.to, departureTime: leg.departureTime, arrivalWorstCase });
+      const isWalkOnly = !leg.from && !leg.to;
+      if (!isWalkOnly) {
+        const hasInline = Boolean(info) && info.kind === "inline";
+        const arrivalWorstCase = hasInline && typeof info.worstCase === "number"
+          ? formatEstimatedTime(leg.arrivalTime, info.worstCase)
+          : leg.arrivalTime;
+        rows.push({ type: "leg", from: leg.from, to: leg.to, departureTime: leg.departureTime, arrivalWorstCase });
+        lastKnownStation = leg.to;
+      }
 
       if (!connection) {
         continue;
       }
 
+      const hasInline = Boolean(info) && info.kind === "inline";
+      const station = leg.to || lastKnownStation;
       const worstCaseDelay = hasInline
         ? (typeof info.worstCase === "number" ? info.worstCase : info.delayMinutes)
         : null;
       const worstCaseRemaining = typeof worstCaseDelay === "number" ? connection.transferMinutes - worstCaseDelay : null;
       rows.push({
         type: "change",
-        station: leg.to,
+        station,
         transferMinutes: connection.transferMinutes,
         // Clamped at 0 for display - a negative buffer just means "already gone", not a
         // meaningful count of minutes.
@@ -652,8 +671,8 @@
       if (connection.risk === "high") {
         rows.push({
           type: "remaining-chain",
-          chain: [leg.to, ...legEntries.slice(i + 1).map((entry) => entry.leg.to)],
-          hint: copy.missedConnectionSubtitle(leg.to)
+          chain: [station, ...legEntries.slice(i + 1).map((entry) => entry.leg.to).filter(Boolean)],
+          hint: copy.missedConnectionSubtitle(station)
         });
         break;
       }
@@ -1588,7 +1607,7 @@
   // ponytail: export the pure parsing core for the Node self-check below; browsers never
   // define `module`, so this never runs there and boot() still fires normally.
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime, parsePriceEUR, formatPriceEUR };
+    module.exports = { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, trainNumbersIn, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime, parsePriceEUR, formatPriceEUR, buildTripBreakdown };
   } else {
     boot();
   }

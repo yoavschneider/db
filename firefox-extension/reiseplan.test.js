@@ -1,5 +1,5 @@
 const assert = require("assert");
-const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime, parsePriceEUR, formatPriceEUR } = require("./content-script.js");
+const { legsFromAbschnittData, parseDurationMinutes, dbTrainNumberFromChipText, isDurationLine, parseJourney, historyEventLine, firstScheduledTime, secondScheduledTime, parsePriceEUR, formatPriceEUR, buildTripBreakdown } = require("./content-script.js");
 
 // Real per-leg data as scraped from bahn.de's Reiseplan panel for Berlin -> Köln -> Bruxelles -> Lyon
 // (.verbindungs-abschnitt elements; chipText comes from the <ri-transport-chip> shadow root).
@@ -171,5 +171,25 @@ assert.strictEqual(parsePriceEUR("119,00 €"), 119);
 assert.strictEqual(parsePriceEUR("1.234,56 €"), 1234.56);
 assert.strictEqual(parsePriceEUR("4h 4min"), null);
 assert.strictEqual(formatPriceEUR(64.99 * 0.75), "48,74 €");
+
+// Regression: a walking transfer between two trains is its own abschnitt block with no
+// station names or train number (see legsFromAbschnittData) - it used to still get a "leg" row
+// in the modal's breakdown, showing a nonsensical "? → ?: ? → ?" line, and its own change row
+// showed "Change at ?" instead of the real station. Walking is just another kind of change.
+{
+  const copy = { missedConnectionSubtitle: (s) => `missed at ${s}` };
+  const iceLeg = { leg: { from: "Freiburg(Breisgau) Hbf", to: "Hamburg Hbf", arrivalTime: "17:29" }, info: null, connection: null, riskInfo: null };
+  const walkLeg = {
+    leg: { from: null, to: null, arrivalTime: null },
+    info: null,
+    connection: { transferMinutes: 27, risk: "unknown" },
+    riskInfo: { markerClass: "bahn-delay-overlay__time-hint--risk-unknown" }
+  };
+  const sBahnLeg = { leg: { from: "Hamburg Hbf (S-Bahn)", to: "Pinneberg", arrivalTime: "18:33" }, info: null, connection: null, riskInfo: null };
+
+  const rows = buildTripBreakdown([iceLeg, walkLeg, sBahnLeg], copy);
+  assert.deepStrictEqual(rows.map((r) => r.type), ["leg", "change", "leg"]);
+  assert.strictEqual(rows[1].station, "Hamburg Hbf");
+}
 
 console.log("reiseplan.test.js: all assertions passed");
