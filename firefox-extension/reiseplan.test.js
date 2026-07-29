@@ -164,6 +164,28 @@ assert.strictEqual(isDurationLine("4 hours 4 minutes"), true);
   assert.strictEqual(journey.destination, "Wien Hbf");
 }
 
+// Regression: with its "Details" expanded and no Von:/Nach: labels anywhere on the card
+// (bahn.de's itinerary sub-panel just lists station names plainly), the station-candidate
+// fallback picked up the price line and the "Mode of transport" column label as the first
+// two candidates, producing a modal titled "from €73.99 → Mode of transport" instead of the
+// real station names further down the card.
+{
+  const card = {
+    innerText: [
+      "10:37",
+      "ICE 1007",
+      "from €73.99",
+      "Mode of transport",
+      "Berlin Hbf",
+      "München Hbf",
+      "14:57"
+    ].join("\n")
+  };
+  const journey = parseJourney(card);
+  assert.strictEqual(journey.departure, "Berlin Hbf");
+  assert.strictEqual(journey.destination, "München Hbf");
+}
+
 // Regression: a Kiel Hbf -> Wien Hbf itinerary with a Nightjet ("NJ 493") second leg. Only the
 // first leg's "RE" number matches trainNumbersIn's DB-only prefix list, so trainNumbers.length
 // was 1 and isMultiLeg came out false - the collapsed summary row then went down the single-train

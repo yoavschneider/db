@@ -284,6 +284,11 @@
     const vonMatch = rawText.match(/^\s*(?:Von|From):\s*(.+)$/im);
     const nachMatch = rawText.match(/^\s*(?:Nach|To):\s*(.+)$/im);
 
+    // Regression: on a card with its "Details" expanded and no Von:/Nach: labels anywhere
+    // (bahn.de's own itinerary sub-panel just lists station names plainly), the fallback
+    // below picked up the price line ("from €73.99") and the "Mode of transport" column
+    // label as the first two candidates, producing a modal titled "from €73.99 → Mode of
+    // transport" instead of the real station names further down the card.
     const stationCandidates = rawText
       .split("\n")
       .map((value) => normalize(value))
@@ -293,6 +298,10 @@
         !isDurationLine(value) &&
         !/^dauer\b/i.test(value) &&
         !/^duration\b/i.test(value) &&
+        !/[€$]/.test(value) &&
+        !/^mode of transport$/i.test(value) &&
+        !/^verkehrsmittel$/i.test(value) &&
+        !/^(?:ICE|IC|EC|RE|RB|S|NJ|EN|TGV)\s?\d{1,5}$/i.test(value) &&
         /[a-zA-ZÀ-ÿ]/.test(value)
       );
 

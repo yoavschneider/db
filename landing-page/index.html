@@ -25,11 +25,10 @@
             <span>Add to Chrome</span>
             <span class="install-link__badge">Coming soon</span>
           </span>
-          <span class="install-link install-link--disabled" aria-disabled="true" aria-label="Install for Firefox, coming soon">
+          <a class="install-link" href="https://addons.mozilla.org/en-US/firefox/addon/bahn-delay-overlay/" target="_blank" rel="noopener" aria-label="Install for Firefox">
             <img src="browser-firefox.svg" alt="" width="22" height="22" />
             <span>Add to Firefox</span>
-            <span class="install-link__badge">Coming soon</span>
-          </span>
+          </a>
         </div>
       </div>
     </section>
@@ -37,6 +36,23 @@
     <section class="example" aria-label="Recent delay examples">
       <div class="example-inner">
         <div id="example-row" class="example-row" hidden></div>
+      </div>
+    </section>
+
+    <section class="gallery" aria-label="Screenshots">
+      <div class="section-inner">
+        <div class="carousel">
+          <button class="carousel-btn carousel-btn--prev" type="button" aria-label="Previous screenshot">&#10094;</button>
+          <div class="carousel-track">
+            <div class="carousel-slide"><img src="screenshots/screenshot-1.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" /></div>
+            <div class="carousel-slide"><img src="screenshots/screenshot-2.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" /></div>
+            <div class="carousel-slide"><img src="screenshots/screenshot-3.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" /></div>
+            <div class="carousel-slide"><img src="screenshots/screenshot-4.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" /></div>
+            <div class="carousel-slide"><img src="screenshots/screenshot-5.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" /></div>
+            <div class="carousel-slide"><img src="screenshots/screenshot-6.png" alt="Screenshot of the DB Risk Factor extension" loading="lazy" /></div>
+          </div>
+          <button class="carousel-btn carousel-btn--next" type="button" aria-label="Next screenshot">&#10095;</button>
+        </div>
       </div>
     </section>
 
@@ -59,5 +75,20 @@
     </footer>
 
     <script type="module" src="notable-events.js"></script>
+    <script>
+      const track = document.querySelector(".carousel-track");
+      const slideCount = track.children.length;
+      const step = () => track.clientWidth;
+      const currentIndex = () => Math.round(track.scrollLeft / step());
+      const goTo = (index) => {
+        track.scrollTo({ left: ((index + slideCount) % slideCount) * step(), behavior: "smooth" });
+      };
+      document.querySelector(".carousel-btn--prev").addEventListener("click", () => {
+        goTo(currentIndex() - 1);
+      });
+      document.querySelector(".carousel-btn--next").addEventListener("click", () => {
+        goTo(currentIndex() + 1);
+      });
+    </script>
   </body>
 </html>
