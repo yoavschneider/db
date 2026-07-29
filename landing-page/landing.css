@@ -214,6 +214,16 @@ h1 {
   text-overflow: ellipsis;
 }
 
+.example-card__schedule-original {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.example-card__schedule-actual {
+  color: var(--db-red);
+  font-weight: 700;
+}
+
 .example-card__date {
   margin-top: 8px;
   font-size: 0.78rem;

@@ -69,6 +69,13 @@ function clockDial(event) {
   `;
 }
 
+// Scheduled time + delay, wrapped to HH:MM.
+function arrivedTime(event) {
+  const [hours = 0, minutes = 0] = (event.scheduledTime || "").split(":").map(Number);
+  const total = (hours * 60 + minutes + (event.delayMinutes || 0) + 1440) % 1440;
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
 function buildCard(event) {
   const cancelled = event.cancelled;
   const card = document.createElement("div");
@@ -81,7 +88,11 @@ function buildCard(event) {
     <p class="example-card__title">${event.trainType || "Train"} ${event.trainNumber}</p>
     <p class="example-card__route">from: ${event.origin}</p>
     <p class="example-card__route">to: ${event.destination}</p>
-    <p class="example-card__schedule">Scheduled ${event.scheduledTime}</p>
+    <p class="example-card__schedule">Scheduled ${
+      cancelled || !event.delayMinutes
+        ? event.scheduledTime
+        : `<span class="example-card__schedule-original">${event.scheduledTime}</span> <span class="example-card__schedule-actual">${arrivedTime(event)}</span>`
+    }</p>
     <p class="example-card__date">${event.date}</p>
   `;
   return card;
