@@ -13,7 +13,7 @@ spec:
     spec:
       containers:
         - name: landing-page
-          image: ghcr.io/yoavschneider/db-landing-page:sha-2e7717b
+          image: ghcr.io/yoavschneider/db-landing-page:sha-758e97c
           ports:
             - containerPort: 80
           volumeMounts:
