@@ -318,6 +318,39 @@ h1 {
   width: auto;
   height: auto;
   object-fit: contain;
+  cursor: zoom-in;
+}
+
+.screenshot-modal {
+  border: none;
+  border-radius: 8px;
+  padding: 0;
+  background: transparent;
+  max-width: 90vw;
+  max-height: 90vh;
+}
+
+.screenshot-modal::backdrop {
+  background: rgba(10, 10, 10, 0.8);
+}
+
+.screenshot-modal__img {
+  display: block;
+  max-width: 90vw;
+  max-height: 90vh;
+}
+
+.screenshot-modal__close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: #fff;
+  cursor: pointer;
+  font-size: 1rem;
 }
 
 .carousel-btn {

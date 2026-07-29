@@ -56,6 +56,11 @@
       </div>
     </section>
 
+    <dialog class="screenshot-modal">
+      <button class="screenshot-modal__close" type="button" aria-label="Close">&#10005;</button>
+      <img class="screenshot-modal__img" alt="Screenshot of the DB Risk Factor extension" />
+    </dialog>
+
     <footer class="landing-footer">
       <div class="section-inner landing-footer__inner">
         <nav class="legal-links">
@@ -88,6 +93,19 @@
       });
       document.querySelector(".carousel-btn--next").addEventListener("click", () => {
         goTo(currentIndex() + 1);
+      });
+
+      const modal = document.querySelector(".screenshot-modal");
+      const modalImg = modal.querySelector(".screenshot-modal__img");
+      track.querySelectorAll("img").forEach((img) => {
+        img.addEventListener("click", () => {
+          modalImg.src = img.src;
+          modal.showModal();
+        });
+      });
+      modal.querySelector(".screenshot-modal__close").addEventListener("click", () => modal.close());
+      modal.addEventListener("click", (e) => {
+        if (e.target === modal) modal.close();
       });
     </script>
   </body>
