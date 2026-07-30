@@ -1,0 +1,10 @@
+{
+    "extension_name": {
+        "message": "bahn-delay-overlay",
+        "description": "The display name for the extension."
+    },
+    "extension_description": {
+        "message": "Annotates bahn.de train search results with estimated delays. Delay data source: Deutsche Bahn AG, CC BY 4.0.",
+        "description": "Description of what the extension does."
+    }
+}

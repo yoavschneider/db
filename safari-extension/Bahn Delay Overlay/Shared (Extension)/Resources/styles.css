@@ -1,0 +1,315 @@
+.bahn-delay-overlay__transfer-highlight {
+  /* inline-flex row (bang beside the times), not just "display: block" somewhere - this
+     wrapper is OURS, so it's the one guaranteed to lay its own children out this way
+     regardless of whatever layout mode (flex/grid/block) bahn.de's own ancestor uses.
+     No background here - the whole row (see --transfer-row-highlight) carries the yellow
+     now, so this wrapper doesn't need (and would only double up) its own. */
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.bahn-delay-overlay__transfer-row-highlight {
+  background: #fff3b0 !important;
+  border-radius: 0.25rem;
+}
+
+.bahn-delay-overlay__transfer-row-highlight--red {
+  background: #f8c9c9 !important;
+  border-radius: 0.25rem;
+}
+
+.bahn-delay-overlay__transfer-times {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.05rem;
+}
+
+.bahn-delay-overlay__transfer-bang {
+  color: #c62828;
+  font-weight: 800;
+  font-size: 1.3rem;
+  line-height: 1;
+}
+
+.bahn-delay-overlay__time-hint {
+  position: relative;
+  display: inline;
+  margin-left: 0.2rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: inherit;
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.14em;
+}
+
+.bahn-delay-overlay__time-hint--on-time {
+  color: #16803c;
+}
+
+.bahn-delay-overlay__time-hint--delayed {
+  color: #c62828;
+}
+
+.bahn-delay-overlay__time-hint--risk-unknown {
+  color: #6b7280;
+}
+
+.bahn-delay-overlay__time-hint--clickable,
+.bahn-delay-overlay__estimated-time--clickable {
+  cursor: pointer;
+  text-decoration: underline dotted currentColor;
+  text-underline-offset: 0.14em;
+}
+
+.bahn-delay-overlay__estimated-time--block {
+  display: block;
+  white-space: nowrap;
+}
+
+.bahn-delay-overlay__modal-backdrop {
+  position: fixed;
+  z-index: 2147483647;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.bahn-delay-overlay__modal {
+  position: relative;
+  width: min(28rem, 92vw);
+  max-height: 80vh;
+  overflow-y: auto;
+  padding: 1.25rem;
+  border-radius: 0.5rem;
+  background: #fff;
+  color: #1f2937;
+  box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.3);
+}
+
+.bahn-delay-overlay__modal--risk {
+  border: 2px solid #c62828;
+}
+
+.bahn-delay-overlay__modal-close {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  width: 2rem;
+  height: 2rem;
+  border: none;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bahn-delay-overlay__modal-close:hover {
+  background: #f3f4f6;
+}
+
+.bahn-delay-overlay__modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0 1.75rem 0.75rem 0;
+}
+
+.bahn-delay-overlay__modal-gauges {
+  flex-shrink: 0;
+  display: flex;
+  gap: 0.75rem;
+}
+
+.bahn-delay-overlay__modal-gauge {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.bahn-delay-overlay__modal-gauge-ring {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bahn-delay-overlay__modal-gauge-label {
+  position: absolute;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #7f1d1d;
+}
+
+.bahn-delay-overlay__modal-gauge-caption {
+  font-size: 0.7rem;
+  color: #6b7280;
+  text-align: center;
+}
+
+.bahn-delay-overlay__modal-title {
+  margin: 0 0 0.25rem;
+  font-size: 1.05rem;
+}
+
+.bahn-delay-overlay__modal-subtitle--risk {
+  margin-top: 0.2rem;
+}
+
+.bahn-delay-overlay__modal-subtitle {
+  margin: 0;
+  color: #c62828;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.bahn-delay-overlay__modal-times {
+  margin: 0 0 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.35rem;
+  font-size: 0.9rem;
+}
+
+/* Our own predicted estimate (average delay) - visually distinct from official/actual data. */
+.bahn-delay-overlay__modal-times--prediction {
+  background: #e0e7ff;
+  color: #312e81;
+}
+
+.bahn-delay-overlay__modal-subheading {
+  margin: 0 0 0.3rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.bahn-delay-overlay__modal-connections {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.bahn-delay-overlay__modal-connections li {
+  padding: 0.15rem 0;
+}
+
+.bahn-delay-overlay__station-unreachable {
+  color: #c62828;
+  text-decoration: line-through;
+  text-decoration-thickness: 0.1em;
+}
+
+.bahn-delay-overlay__modal-connections-item--unreachable {
+  color: #c62828;
+  text-decoration: line-through;
+  text-decoration-thickness: 0.1em;
+}
+
+.bahn-delay-overlay__modal-disclaimer {
+  margin: 0 0 0.75rem;
+  color: #6b7280;
+  font-size: 0.75rem;
+}
+
+.bahn-delay-overlay__modal-history-heading {
+  margin: 0 0 0.5rem;
+  font-size: 0.9rem;
+}
+
+.bahn-delay-overlay__modal-history-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.bahn-delay-overlay__modal-history-list li {
+  padding: 0.3rem 0;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.bahn-delay-overlay__modal-history-list li:last-child {
+  border-bottom: none;
+}
+
+.bahn-delay-overlay__estimated-time--on-time {
+  color: #16803c;
+}
+
+.bahn-delay-overlay__estimated-time--delayed {
+  color: #c62828;
+}
+
+.bahn-delay-overlay__estimated-time--risk-unknown {
+  color: #6b7280;
+}
+
+.bahn-delay-overlay__original-time {
+  color: inherit;
+  opacity: 0.55;
+  text-decoration: line-through;
+  text-decoration-thickness: 0.1em;
+}
+
+.bahn-delay-overlay__reimbursement-hint {
+  color: #a46100;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.bahn-delay-overlay__price-risk-hint {
+  color: #a46100;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: help;
+}
+
+.bahn-delay-overlay__logo-fixed {
+  position: absolute;
+  z-index: 2147483647;
+  pointer-events: none;
+}
+
+.bahn-delay-overlay__logo-strike {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.bahn-delay-overlay__logo-strike::before {
+  content: "";
+  position: absolute;
+  left: -8%;
+  top: 50%;
+  width: 116%;
+  height: 3px;
+  background: #c62828;
+  transform: rotate(-20deg);
+  transform-origin: center;
+}
+
+.bahn-delay-overlay__logo-delta {
+  position: absolute;
+  right: -0.5rem;
+  bottom: -0.55rem;
+  z-index: 2147483647;
+  pointer-events: auto;
+  padding: 0.05rem 0.3rem;
+  border-radius: 999px;
+  background: #c62828;
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 800;
+  line-height: 1.3;
+  text-decoration: none;
+  box-shadow: 0 0.1rem 0.3rem rgba(0, 0, 0, 0.3);
+}
