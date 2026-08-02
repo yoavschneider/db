@@ -46,7 +46,11 @@ train + station + planned time + prediction horizon -> delay/cancellation risk
 ├── scripts/
 │   ├── fetch_deutsche_bahn_data.py  # Download + convert real DB data to the train_stop_events contract
 │   ├── evaluate_predictions.py      # Compare logged predictions (Mongo) against actual outcomes
-│   └── import_mongo.py              # Load a train_stop_events CSV into Mongo (TRAIN_STOP_EVENTS_CSV env var)
+│   ├── import_mongo.py              # Load a train_stop_events CSV into Mongo (TRAIN_STOP_EVENTS_CSV env var)
+│   ├── train_local.sh               # Fetch/import/train on the host against the local docker-compose Mongo
+│   ├── train_and_deploy.sh          # Same pipeline, last 3 months, against any reachable MONGO_URI
+│   ├── train_in_cluster.sh          # In-cluster counterpart run by k8s/train-job.yaml (see Deployment)
+│   └── deploy_model_k8s.sh          # Push a locally-trained model_service/models/ onto the k8s pod
 ├── schema/
 │   └── train_stop_events.sql
 ├── src/
@@ -291,6 +295,18 @@ http://localhost:3000/landing-page/
 ## Deployment
 
 `k8s/` has manifests for `mongo`, `model-service`, `backend`, and `landing-page` (Basic Auth on `/admin` via an `admin-auth` Secret — see `k8s/secrets.example.yaml`). There is no Ingress manifest in this repo: whatever fronts the public site (e.g. `yoavschneider.dev/projects/db`) and routes to the `landing-page` Service lives outside this repo. `landing-page/nginx.conf` matches routes at root (`/`, `/admin`), so that outer proxy must strip the `/projects/db` prefix before forwarding — otherwise sub-paths like `/projects/db/admin` 404 even though the root path loads fine.
+
+### Retraining production
+
+Production Mongo (`mongo-credentials` Secret) only resolves from inside the cluster (`*.mongo-headless.db.svc.cluster.local`), so retraining against it runs as a one-off k8s Job rather than from a laptop:
+
+```bash
+kubectl delete job -n db-risk-factor train-and-deploy --ignore-not-found
+kubectl apply -f k8s/train-job.yaml
+kubectl logs -n db-risk-factor -f job/train-and-deploy
+```
+
+This downloads the last 3 full calendar months of real DB data, imports it into Mongo, retrains, writes straight into the `model-data` PVC that `model-service` reads from, and restarts `model-service` (via the k8s API, since the image has no `kubectl`) to load the new models. It always pulls `db-model-service:latest`, so merge to `main` (which triggers `.github/workflows/build.yml`) before running it. Needs `imagePullSecrets: ghcr-pull` on its ServiceAccount (already in the manifest) since the image is private, and its memory limit (6Gi) is sized to this cluster's largest node — training OOMs below ~4-5Gi.
 
 ## Next Steps
 
