@@ -94,12 +94,18 @@ def main() -> None:
         if not parquet_files:
             raise SystemExit("No parquet files downloaded; check --months values.")
 
-        converted = pd.concat((to_train_stop_events(pd.read_parquet(path)) for path in parquet_files), ignore_index=True)
-
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        converted.to_csv(output_path, index=False)
-        print(f"Wrote {len(converted)} train-stop events from {len(parquet_files)} month(s) to {output_path}")
+
+        # ponytail: write month-by-month instead of pd.concat-ing every month's
+        # frame in memory at once - at ~600MB parquet/month that OOMs a 6Gi
+        # container by month 3. Peak stays ~one month's worth this way.
+        total_rows = 0
+        for i, path in enumerate(parquet_files):
+            converted = to_train_stop_events(pd.read_parquet(path))
+            converted.to_csv(output_path, index=False, mode="w" if i == 0 else "a", header=i == 0)
+            total_rows += len(converted)
+        print(f"Wrote {total_rows} train-stop events from {len(parquet_files)} month(s) to {output_path}")
     finally:
         if not args.keep_cache:
             shutil.rmtree(cache_dir, ignore_errors=True)

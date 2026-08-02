@@ -19,6 +19,8 @@ kind: ServiceAccount
 metadata:
   name: model-trainer
   namespace: db-risk-factor
+imagePullSecrets:
+  - name: ghcr-pull
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -61,7 +63,12 @@ spec:
           command: ["bash", "scripts/train_in_cluster.sh"]
           resources:
             requests: { memory: 1Gi, cpu: 500m }
-            limits: { memory: 4Gi, cpu: "2" }
+            # ponytail: 4Gi (model-service's own limit) OOM-killed a real run;
+            # the largest node here only has ~8Gi total, so 6Gi is close to
+            # the ceiling this cluster can give a single pod. If a bigger
+            # data window OOMs again, this needs a bigger node, not just a
+            # bigger number here.
+            limits: { memory: 6Gi, cpu: "2" }
           env:
             - name: MONGO_URI
               valueFrom: { secretKeyRef: { name: mongo-credentials, key: uri } }
