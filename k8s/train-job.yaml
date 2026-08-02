@@ -1,0 +1,73 @@
+# Not in kustomization.yaml on purpose - Jobs are immutable and this one is
+# meant to be run ad hoc (kubectl apply -f k8s/train-job.yaml), not
+# reconciled by Flux on every sync. Delete the old Job before reapplying:
+#   kubectl delete job -n db-risk-factor train-and-deploy --ignore-not-found
+#   kubectl apply -f k8s/train-job.yaml
+#   kubectl logs -n db-risk-factor -f job/train-and-deploy
+#
+# ponytail: model-data is ReadWriteOnce, so this Job's pod can only mount it
+# if scheduled on the same node as model-service's pod; on a multi-node
+# cluster it may sit Pending until they land together. Switch model-data to
+# ReadWriteMany (or drop the shared mount and go back to kubectl cp) if that
+# becomes a real problem.
+#
+# Uses :latest (unlike model-service.yaml's pinned sha tag) since this Job
+# is applied manually right before each run, not reconciled by Flux - always
+# picks up whatever CI last built for main.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: model-trainer
+  namespace: db-risk-factor
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: model-trainer
+  namespace: db-risk-factor
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: model-trainer
+  namespace: db-risk-factor
+subjects:
+  - kind: ServiceAccount
+    name: model-trainer
+roleRef:
+  kind: Role
+  name: model-trainer
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: train-and-deploy
+  namespace: db-risk-factor
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      serviceAccountName: model-trainer
+      restartPolicy: Never
+      containers:
+        - name: train
+          image: ghcr.io/yoavschneider/db-model-service:latest
+          imagePullPolicy: Always
+          command: ["bash", "scripts/train_in_cluster.sh"]
+          resources:
+            requests: { memory: 1Gi, cpu: 500m }
+            limits: { memory: 4Gi, cpu: "2" }
+          env:
+            - name: MONGO_URI
+              valueFrom: { secretKeyRef: { name: mongo-credentials, key: uri } }
+            - { name: MONGO_DATABASE, value: db_risk_factor }
+          volumeMounts:
+            - { name: models, mountPath: /app/model_service/models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: model-data }
