@@ -88,7 +88,7 @@ async function refreshCalls() {
   }
 }
 
-function renderRiskLinesTable(tableEl, lines) {
+function renderRiskLinesTable(tableEl, lines, computing) {
   tableEl.innerHTML = lines.length
     ? lines
         .map(
@@ -100,19 +100,19 @@ function renderRiskLinesTable(tableEl, lines) {
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="4">No historical data yet.</td></tr>`;
+    : `<tr><td colspan="4">${computing ? "Computing from full history, this takes a few minutes. Reload to check." : "No historical data yet."}</td></tr>`;
 }
 
 async function refreshRiskLines() {
   try {
-    const { lines } = await fetchJSON("/risk/lines?limit=10&sort_by=delay");
-    renderRiskLinesTable(elements.riskLinesDelayTable, lines);
+    const { lines, computing } = await fetchJSON("/risk/lines?limit=10&sort_by=delay");
+    renderRiskLinesTable(elements.riskLinesDelayTable, lines, computing);
   } catch (error) {
     elements.riskLinesDelayTable.innerHTML = `<tr><td colspan="4" class="error">${escapeHTML(error.message)}</td></tr>`;
   }
   try {
-    const { lines } = await fetchJSON("/risk/lines?limit=10&sort_by=cancel");
-    renderRiskLinesTable(elements.riskLinesCancelTable, lines);
+    const { lines, computing } = await fetchJSON("/risk/lines?limit=10&sort_by=cancel");
+    renderRiskLinesTable(elements.riskLinesCancelTable, lines, computing);
   } catch (error) {
     elements.riskLinesCancelTable.innerHTML = `<tr><td colspan="4" class="error">${escapeHTML(error.message)}</td></tr>`;
   }
