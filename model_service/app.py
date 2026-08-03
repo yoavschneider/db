@@ -493,21 +493,19 @@ def list_calls(limit: int = 100) -> dict:
     return {"calls": docs}
 
 
-@app.get("/risk/lines")
-def risk_lines(limit: int = 10, min_events: int = 5, sort_by: str = "delay") -> dict:
-    """Highest-risk routes ranked by real historical delay/cancellation, from
-    train_stop_events (not from logged prediction calls).
+RISK_LINES_SORT_FIELDS = {"delay": "avgDelayMin", "cancel": "cancelRate"}
+# Both rankings come out of one full-collection scan, so compute a deep-enough slice of
+# each once and let every request slice into it.
+RISK_LINES_CACHED_ROWS = 100
+_risk_lines_computing = threading.Lock()
 
-    sort_by picks which risk dimension ranks the list ("delay" or "cancel") - the two
-    can disagree (a route with one huge outlier vs. one that cancels often), so callers
-    ask for one or the other rather than getting a single blended ranking.
 
-    Runs as a Mongo aggregation pipeline instead of loading the collection into a
-    pandas frame - this only ever needs the grouped-and-sorted result, so there's
-    no reason to pull millions of rows into the app's memory to compute it."""
-    sort_field = {"delay": "avgDelayMin", "cancel": "cancelRate"}.get(sort_by)
-    if sort_field is None:
-        raise HTTPException(status_code=400, detail="sort_by must be 'delay' or 'cancel'")
+def _compute_risk_lines(min_events: int, cache_key: str) -> None:
+    """Group train_stop_events by route and cache both rankings. Runs off the request
+    path: this is a full-collection scan that takes minutes on the real dataset, which
+    is well past the 100s the CDN in front of this service allows a response to take."""
+    if not _risk_lines_computing.acquire(blocking=False):
+        return  # already running - a second scan would just double the DB load
     try:
         client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
         # $toDate/$toInt tolerate both the real fetch pipeline's native BSON
@@ -539,24 +537,66 @@ def risk_lines(limit: int = 10, min_events: int = 5, sort_by: str = "delay") -> 
                 }
             },
             {"$match": {"events": {"$gte": min_events}}},
-            {"$sort": {sort_field: -1}},
-            {"$limit": limit},
+            {
+                "$facet": {
+                    sort_by: [{"$sort": {field: -1}}, {"$limit": RISK_LINES_CACHED_ROWS}]
+                    for sort_by, field in RISK_LINES_SORT_FIELDS.items()
+                }
+            },
         ]
-        rows = list(client[MONGO_DATABASE]["train_stop_events"].aggregate(pipeline))
+        facets = list(
+            client[MONGO_DATABASE]["train_stop_events"].aggregate(pipeline, allowDiskUse=True)
+        )
     except Exception as error:  # noqa: BLE001 - no real data fetched yet is a normal cold-start state
         logger.warning("risk/lines aggregation failed: %s", error)
-        return {"lines": []}
+        return
+    finally:
+        _risk_lines_computing.release()
 
-    lines = [
-        {
-            "route": row["_id"],
-            "events": row["events"],
-            "avgDelayMin": round(row["avgDelayMin"], 1) if row.get("avgDelayMin") is not None else None,
-            "cancelRate": round(row["cancelRate"], 4) if row.get("cancelRate") is not None else None,
-        }
-        for row in rows
-    ]
-    return {"lines": lines}
+    facets = facets[0] if facets else {}
+    result = {
+        sort_by: [
+            {
+                "route": row["_id"],
+                "events": row["events"],
+                "avgDelayMin": round(row["avgDelayMin"], 1) if row.get("avgDelayMin") is not None else None,
+                "cancelRate": round(row["cancelRate"], 4) if row.get("cancelRate") is not None else None,
+            }
+            for row in facets.get(sort_by, [])
+        ]
+        for sort_by in RISK_LINES_SORT_FIELDS
+    }
+
+    cache = cache_client()
+    if cache is not None:
+        cache.setex(cache_key, 86400, json.dumps(result))
+    else:
+        logger.warning("risk/lines computed but no cache to store it in - it will recompute next request")
+
+
+@app.get("/risk/lines")
+def risk_lines(limit: int = 10, min_events: int = 5, sort_by: str = "delay") -> dict:
+    """Highest-risk routes ranked by real historical delay/cancellation, from
+    train_stop_events (not from logged prediction calls).
+
+    sort_by picks which risk dimension ranks the list ("delay" or "cancel") - the two
+    can disagree (a route with one huge outlier vs. one that cancels often), so callers
+    ask for one or the other rather than getting a single blended ranking.
+
+    Served entirely from cache; a miss kicks off the scan in the background and answers
+    computing=true, because the scan outlives the request timeout (see
+    _compute_risk_lines). Cached for a day - the underlying data only changes on a fetch."""
+    if sort_by not in RISK_LINES_SORT_FIELDS:
+        raise HTTPException(status_code=400, detail="sort_by must be 'delay' or 'cancel'")
+
+    cache = cache_client()
+    cache_key = f"risk_lines:v1:{min_events}"
+    cached = cache.get(cache_key) if cache is not None else None
+    if cached:
+        return {"lines": json.loads(cached)[sort_by][:limit]}
+
+    threading.Thread(target=_compute_risk_lines, args=(min_events, cache_key), daemon=True).start()
+    return {"lines": [], "computing": True}
 
 
 @app.get("/stats")
