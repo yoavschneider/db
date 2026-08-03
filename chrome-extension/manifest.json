@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bahn Delay Overlay",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Annotates bahn.de train search results with estimated delays. Delay data source: Deutsche Bahn AG, CC BY 4.0.",
   "icons": {
     "16": "icons/icon16.png",

@@ -279,24 +279,6 @@
   pointer-events: none;
 }
 
-.bahn-delay-overlay__logo-strike {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.bahn-delay-overlay__logo-strike::before {
-  content: "";
-  position: absolute;
-  left: -8%;
-  top: 50%;
-  width: 116%;
-  height: 3px;
-  background: #c62828;
-  transform: rotate(-20deg);
-  transform-origin: center;
-}
-
 .bahn-delay-overlay__logo-delta {
   position: absolute;
   right: -0.5rem;

@@ -15,3 +15,6 @@ AGENTS.md
 data/real/
 model_service/models/
 services/db-timetables-poller/db-timetables-poller
+xcuserdata/
+*.xcuserstate
+*.zip

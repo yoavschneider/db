@@ -44,29 +44,6 @@ p {
   text-decoration: none;
 }
 
-.hero-mark__db {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 108px;
-  height: 76px;
-  background: var(--db-red);
-  color: #fff;
-  font-size: 2.6rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-}
-
-.hero-mark__db::after {
-  content: "";
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  top: 50%;
-  border-top: 4px solid #fff;
-  transform: rotate(-8deg);
-}
-
 .hero-mark__plus {
   font-size: 2.8rem;
   font-weight: 800;

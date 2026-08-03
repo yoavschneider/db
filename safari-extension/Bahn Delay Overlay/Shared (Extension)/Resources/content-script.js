@@ -87,9 +87,6 @@
     const el = document.createElement("div");
     el.className = "bahn-delay-overlay__logo-fixed";
 
-    const strike = document.createElement("span");
-    strike.className = "bahn-delay-overlay__logo-strike";
-
     // A separate link (not the logo's own href="/") so hovering/clicking it points to the
     // plugin site instead of navigating home; stopPropagation keeps that click from also
     // triggering the logo's own home-navigation.
@@ -102,7 +99,7 @@
     delta.textContent = `+${AVERAGE_DELAY_MINUTES}`;
     delta.addEventListener("click", (event) => event.stopPropagation());
 
-    el.append(strike, delta);
+    el.append(delta);
     document.body.append(el);
     logoOverlayEl = el;
     return el;
