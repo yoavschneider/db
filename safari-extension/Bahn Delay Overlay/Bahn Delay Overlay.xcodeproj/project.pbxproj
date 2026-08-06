@@ -297,6 +297,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				240561FB301B574C00BD1DC2 /* iOS (Extension) */,
+				240561CB301B574C00BD1DC2 /* Shared (Extension) */,
 			);
 			name = "bahn-delay-overlay Extension (iOS)";
 			packageProductDependencies = (
@@ -319,6 +320,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				24056205301B574C00BD1DC2 /* macOS (Extension) */,
+				240561CB301B574C00BD1DC2 /* Shared (Extension) */,
 			);
 			name = "bahn-delay-overlay Extension (macOS)";
 			packageProductDependencies = (
