@@ -106,20 +106,6 @@
 			);
 			target = 24056200301B574C00BD1DC2 /* bahn-delay-overlay Extension (macOS) */;
 		};
-		24056238301B574C00BD1DC2 /* Exceptions for "Shared (Extension)" folder in "bahn-delay-overlay Extension (iOS)" target */ = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (
-				SafariWebExtensionHandler.swift,
-			);
-			target = 240561F6301B574C00BD1DC2 /* bahn-delay-overlay Extension (iOS) */;
-		};
-		24056239301B574C00BD1DC2 /* Exceptions for "Shared (Extension)" folder in "bahn-delay-overlay Extension (macOS)" target */ = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (
-				SafariWebExtensionHandler.swift,
-			);
-			target = 24056200301B574C00BD1DC2 /* bahn-delay-overlay Extension (macOS) */;
-		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -134,10 +120,6 @@
 		};
 		240561CB301B574C00BD1DC2 /* Shared (Extension) */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-				24056238301B574C00BD1DC2 /* Exceptions for "Shared (Extension)" folder in "bahn-delay-overlay Extension (iOS)" target */,
-				24056239301B574C00BD1DC2 /* Exceptions for "Shared (Extension)" folder in "bahn-delay-overlay Extension (macOS)" target */,
-			);
 			explicitFolders = (
 				Resources/_locales,
 				Resources/images,
