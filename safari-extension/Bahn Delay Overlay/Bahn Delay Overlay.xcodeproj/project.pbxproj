@@ -686,7 +686,7 @@
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "bahn-delay-overlay";
+				INFOPLIST_KEY_CFBundleDisplayName = "DB Delay Overlay";
 				INFOPLIST_KEY_NSMainStoryboardFile = Main;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.travel";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -703,7 +703,7 @@
 					WebKit,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.yoavschneider.Bahn-Delay-Overlay.bahn-delay-overlay";
-				PRODUCT_NAME = "bahn-delay-overlay";
+				PRODUCT_NAME = "DB Delay Overlay";
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = macosx;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -728,7 +728,7 @@
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "bahn-delay-overlay";
+				INFOPLIST_KEY_CFBundleDisplayName = "DB Delay Overlay";
 				INFOPLIST_KEY_NSMainStoryboardFile = Main;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.travel";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -745,7 +745,7 @@
 					WebKit,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.yoavschneider.Bahn-Delay-Overlay.bahn-delay-overlay";
-				PRODUCT_NAME = "bahn-delay-overlay";
+				PRODUCT_NAME = "DB Delay Overlay";
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = macosx;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;

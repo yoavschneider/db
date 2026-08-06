@@ -16,7 +16,7 @@ import SafariServices
 typealias PlatformViewController = NSViewController
 #endif
 
-let extensionBundleIdentifier = "com.yourCompany.Bahn-Delay-Overlay.Extension"
+let extensionBundleIdentifier = "com.yoavschneider.Bahn-Delay-Overlay.bahn-delay-overlay.Extension"
 
 class ViewController: PlatformViewController, WKNavigationDelegate, WKScriptMessageHandler {
 
