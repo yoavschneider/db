@@ -1,4 +1,4 @@
-FROM golang:1.23-alpine AS build
+FROM golang:1.27.5-alpine AS build
 
 WORKDIR /app
 
@@ -8,7 +8,7 @@ COPY internal ./internal
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/backend ./cmd/server
 
-FROM alpine:3.20
+FROM alpine:3.23
 
 WORKDIR /app
 

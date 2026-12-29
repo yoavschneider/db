@@ -1,4 +1,3 @@
 module bahn-delay-overlay/backend
 
-go 1.23.5
-
+go 1.27.5
